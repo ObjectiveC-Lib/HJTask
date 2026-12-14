@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # macOS 26 image (Xcode 26), the same toolchain generation as local development.
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use the latest stable Xcode on the image
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Show toolchain
+        run: xcodebuild -version && swift --version
+
+      - name: Unit tests (swift test)
+        run: swift test
+
+      - name: Unit tests with Thread Sanitizer (swift test)
+        run: swift test --sanitize=thread
+
+      - name: Pick an iPhone simulator
+        # The newest iOS runtime on the image, so that the step does not depend on device names.
+        run: |
+          udid=$(xcrun simctl list -j devices available | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          runtimes = sorted((r for r in devices if ".SimRuntime.iOS-" in r),
+                            key=lambda r: [int(n) for n in r.split(".iOS-")[1].split("-")])
+          for runtime in reversed(runtimes):
+              for device in devices[runtime]:
+                  if device["name"].startswith("iPhone"):
+                      print(device["udid"])
+                      sys.exit()
+          sys.exit("No iPhone simulator on this image")')
+          xcrun simctl list devices | grep "$udid"
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+
+      # The background task tests (HJTaskBackgroundTests) build and run on iOS only.
+      - name: iOS tests
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild test -scheme HJTask -destination "id=$SIMULATOR_UDID" \
+            -derivedDataPath build/ios -resultBundlePath build/ios.xcresult 2>&1 | tee build/ios.log | grep -E "^Test Suite|error:|' failed"
+          grep -q "Test Suite 'HJTaskBackgroundTests' passed" build/ios.log || { echo "HJTaskBackgroundTests did not run"; exit 1; }
+
+      - name: iOS tests with Thread Sanitizer
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild test -scheme HJTask -destination "id=$SIMULATOR_UDID" -enableThreadSanitizer YES \
+            -derivedDataPath build/ios-tsan -resultBundlePath build/ios-tsan.xcresult 2>&1 | tee build/ios-tsan.log | grep -E "^Test Suite|error:|' failed|ThreadSanitizer"
+          grep -q "Test Suite 'HJTaskBackgroundTests' passed" build/ios-tsan.log || { echo "HJTaskBackgroundTests did not run"; exit 1; }
+
+      - name: Build for tvOS, watchOS
+        run: |
+          for platform in tvOS watchOS; do
+            xcodebuild build -scheme HJTask -destination "generic/platform=$platform Simulator" -quiet
+          done
+
+      - name: Lint podspec
+        run: |
+          gem list -i cocoapods > /dev/null || gem install cocoapods
+          pod lib lint HJTask.podspec --allow-warnings --platforms=ios
+
+      - name: Keep the test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            build/*.xcresult
+            build/*.log
+          if-no-files-found: ignore

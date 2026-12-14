@@ -7,15 +7,34 @@
 //
 
 #import "HJTaskOperation.h"
-#import <libkern/OSAtomic.h>
+#import <os/lock.h>
 
+#if __has_include(<UIKit/UIKit.h>) && !TARGET_OS_WATCH
+#import <UIKit/UIKit.h>
+#define HJ_TASK_BACKGROUND_TASK 1
+#else
+#define HJ_TASK_BACKGROUND_TASK 0
+#endif
+
+NSError *HJTaskMakeError(HJTaskError code, NSString *description) {
+    return [NSError errorWithDomain:HJTaskErrorDomain
+                               code:code
+                           userInfo:@{ NSLocalizedDescriptionKey : description }];
+}
+
+/// Runs block on queue at qos, whatever the quality of service of the caller.
+static void HJTaskAsync(dispatch_queue_t queue, qos_class_t qos, dispatch_block_t block) {
+    dispatch_async(queue, dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, qos, 0, block));
+}
+
+#if HJ_TASK_BACKGROUND_TASK
 /// Returns nil in App Extension.
-static UIApplication *HJSharedApplication() {
+static UIApplication *HJSharedApplication(void) {
     static BOOL isAppExtension = NO;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         Class cls = NSClassFromString(@"UIApplication");
-        if(!cls || ![cls respondsToSelector:@selector(sharedApplication)]) isAppExtension = YES;
+        if (!cls || ![cls respondsToSelector:@selector(sharedApplication)]) isAppExtension = YES;
         if ([[[NSBundle mainBundle] bundlePath] hasSuffix:@".appex"]) isAppExtension = YES;
     });
 #pragma clang diagnostic push
@@ -23,334 +42,91 @@ static UIApplication *HJSharedApplication() {
     return isAppExtension ? nil : [UIApplication performSelector:@selector(sharedApplication)];
 #pragma clang diagnostic pop
 }
+#endif
 
-@interface HJTaskOperation()
-@property (readwrite, getter=isExecuting) BOOL executing;
-@property (readwrite, getter=isFinished) BOOL finished;
-@property (readwrite, getter=isCancelled) BOOL cancelled;
-@property (readwrite, getter=isStarted) BOOL started;
-@property (nonatomic, strong) NSRecursiveLock *lock;
-@property (nonatomic, assign) UIBackgroundTaskIdentifier taskID;
-@property (nonatomic, strong) NSObject<HJTaskProtocol> *executor;
-@property (nonatomic, copy) HJTaskProgressBlock progress;
-@property (nonatomic, copy) HJTaskCompletionBlock completion;
-@end
-
-@implementation HJTaskOperation
-@synthesize executing = _executing;
-@synthesize finished = _finished;
-@synthesize cancelled = _cancelled;
-
-/// Task thread entry point.
-+ (void)taskThreadMain:(id)object {
-    @autoreleasepool {
-        [[NSThread currentThread] setName:@"com.hj.task"];
-        NSRunLoop *runLoop = [NSRunLoop currentRunLoop];
-        [runLoop addPort:[NSMachPort port] forMode:NSDefaultRunLoopMode];
-        [runLoop run];
-    }
-}
-
-/// Global task thread
-+ (NSThread *)taskThread {
-    static NSThread *thread = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        thread = [[NSThread alloc] initWithTarget:self selector:@selector(taskThreadMain:) object:nil];
-        if ([thread respondsToSelector:@selector(setQualityOfService:)]) {
-            thread.qualityOfService = NSQualityOfServiceBackground;
-        }
-        [thread start];
-    });
-    return thread;
-}
-
-/// Global queue, used for source reading
-+ (dispatch_queue_t)taskQueue {
-#define MAX_QUEUE_COUNT 16
-    static int queueCount;
-    static dispatch_queue_t queues[MAX_QUEUE_COUNT];
-    static dispatch_once_t onceToken;
-    static int32_t counter = 0;
-    dispatch_once(&onceToken, ^{
-        queueCount = (int)[NSProcessInfo processInfo].activeProcessorCount;
-        queueCount = queueCount < 1 ? 1 : queueCount > MAX_QUEUE_COUNT ? MAX_QUEUE_COUNT : queueCount;
-        if ([UIDevice currentDevice].systemVersion.floatValue >= 8.0) {
-            for (NSUInteger i = 0; i < queueCount; i++) {
-                dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
-                queues[i] = dispatch_queue_create("com.hj.task.read", attr);
-            }
-        } else {
-            for (NSUInteger i = 0; i < queueCount; i++) {
-                queues[i] = dispatch_queue_create("com.hj.task.read", DISPATCH_QUEUE_SERIAL);
-                dispatch_set_target_queue(queues[i], dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0));
-            }
-        }
-    });
-    int32_t cur = OSAtomicIncrement32(&counter);
-    if (cur < 0) cur = -cur;
-    return queues[(cur) % queueCount];
-#undef MAX_QUEUE_COUNT
-}
-
-- (void)dealloc {
-    // NSLog(@"HJTask_Operation_dealloc");
+@implementation HJTaskOperation {
+    // Guards the ivars below. Never held while calling out (KVO, task, blocks), or releasing a block
+    // or the task.
+    os_unfair_lock _lock;
+    BOOL _startCalled;
+    BOOL _executing;
+    BOOL _finished;
+    BOOL _cancellationRequested;
+    BOOL _completionQueued;
+    BOOL _completed;
+    BOOL _backgroundExpired;  // the background time ran out, maybe before _backgroundTaskID is set
+    BOOL _taskStarted;  // startTask called; only used on _taskQueue
+    // shouldStartTask is asked or has said NO: a new -start goes on. Meanwhile isExecuting stays YES,
+    // which does not matter: the operation is in no NSOperationQueue.
+    BOOL _askingToStart;
+#if HJ_TASK_BACKGROUND_TASK
+    UIBackgroundTaskIdentifier _backgroundTaskID;
+#endif
     
-    [_lock lock];
-    if ([self isExecuting]) {
-        if (_executor) {
-            [_executor cancelTask];
-        } else {
-            NSError *error = [NSError errorWithDomain:NSURLErrorDomain
-                                                 code:NSURLErrorCancelled
-                                             userInfo:@{ NSLocalizedDescriptionKey : @"HJTaskOperation cancelled Task" }];
-            if (_completion) {
-                @autoreleasepool {
-                    _completion(_key, HJTaskStageCancelled, nil, error);
-                }
-            }
-            self.cancelled = YES;
-            [self finishOperation];
-        }
-    } else {
-        [self finishOperation];
-    }
-    [_lock unlock];
-}
-
-- (instancetype)init {
-    @throw [NSException exceptionWithName:@"HJTaskOperation init error"
-                                   reason:@"HJTaskOperation must be initialized with a request. Use the designated initializer to init."
-                                 userInfo:nil];
-    return [self initWithKey:HJTaskKeyInvalid executor:nil progress:nil completion:nil];
+    id<HJTaskProtocol> _task;  // nil once completed
+    dispatch_queue_t _taskQueue;
+    qos_class_t _taskQoS;  // set with _taskQueue
+    HJTaskProgressHandler _progress;
+    HJTaskOperationCompletion _completion;
 }
 
 - (instancetype)initWithKey:(HJTaskKey)key
-                   executor:(nullable NSObject<HJTaskProtocol> *)executor
-                   progress:(nullable HJTaskProgressBlock)progress
-                 completion:(nullable HJTaskCompletionBlock)completion  {
+                       task:(id<HJTaskProtocol>)task
+                   progress:(HJTaskProgressHandler)progress
+                 completion:(HJTaskOperationCompletion)completion {
     self = [super init];
     if (!self) return nil;
     
-    _executor = executor;
-    _key = key;
-    _progress = progress;
-    _completion = completion;
-    _executing = NO;
-    _finished = NO;
-    _cancelled = NO;
-    _taskID = UIBackgroundTaskInvalid;
-    _lock = [NSRecursiveLock new];
+    _lock = OS_UNFAIR_LOCK_INIT;
+    _key = [key copy];
+    self.name = _key;  // shows the task in the debugger and Instruments
+    _task = task;
+    _progress = [progress copy];
+    _completion = [completion copy];
+#if HJ_TASK_BACKGROUND_TASK
+    _backgroundTaskID = UIBackgroundTaskInvalid;
+#endif
+    __weak typeof(self) weakSelf = self;
+    task.taskProgress = ^(NSProgress *progress) {
+        [weakSelf reportProgress:progress];
+    };
+    task.taskCompletion = ^(id callbackInfo, NSError *error) {
+        [weakSelf enqueueCompletionWithInfo:callbackInfo error:error];
+    };
     
     return self;
 }
 
-#pragma mark - Runs in operation thread
-
-- (void)endBackgroundTask {
-    [_lock lock];
-    if (_taskID != UIBackgroundTaskInvalid) {
-        [HJSharedApplication() endBackgroundTask:_taskID];
-        _taskID = UIBackgroundTaskInvalid;
+- (void)dealloc {
+#if HJ_TASK_BACKGROUND_TASK
+    // Normally ended already, see -endBackgroundTask.
+    if (_backgroundTaskID != UIBackgroundTaskInvalid) {
+        [HJSharedApplication() endBackgroundTask:_backgroundTaskID];
     }
-    [_lock unlock];
+#endif
 }
 
-- (void)finishOperation {
-    self.executing = NO;
-    self.finished = YES;
-    [self endBackgroundTask];
-}
+#pragma mark - State
 
-- (void)cancelOperation {
-    @autoreleasepool {
-        if (_executor) {
-            [_executor cancelTask];
-        } else {
-            NSError *error = [NSError errorWithDomain:NSURLErrorDomain
-                                                 code:NSURLErrorCancelled
-                                             userInfo:@{ NSLocalizedDescriptionKey : @"HJTaskOperation cancelled Task" }];
-            if (_completion) _completion(_key, HJTaskStageCancelled, nil, error);
-            
-            self.cancelled = YES;
-            [self finishOperation];
-        }
-    }
-}
-
-- (void)startOperation {
-    if ([self isCancelled]) return;
-    
-    @autoreleasepool {
-        __weak typeof(self) _self = self;
-        dispatch_async([self.class taskQueue], ^{
-            __strong typeof(_self) self = _self;
-            if (!self || [self isCancelled]) return;
-            [self performSelector:@selector(startTask:)
-                         onThread:[self.class taskThread]
-                       withObject:nil
-                    waitUntilDone:NO];
-        });
-    }
-}
-
-- (void)startTask:(id)object {
-    if ([self isCancelled]) return;
-    
-    @autoreleasepool {
-        [_lock lock];
-        if (![self isCancelled]) {
-            if (_executor) {
-                [_executor startTask];
-            }
-        }
-        [_lock unlock];
-    }
-}
-
-#pragma mark - Override NSOperation
-
-- (void)start {
-    @autoreleasepool {
-        [_lock lock];
-        self.started = YES;
-        
-        if ([self isCancelled]) {
-            [self performSelector:@selector(cancelOperation)
-                         onThread:[[self class] taskThread]
-                       withObject:nil
-                    waitUntilDone:NO
-                            modes:@[NSDefaultRunLoopMode]];
-        } else if ([self isReady] && ![self isFinished] && ![self isExecuting]) {
-            self.executing = YES;
-            
-            if (_executor) {
-                __weak typeof(self) _self = self;
-                _executor.taskProgress = ^(HJTaskKey key, NSProgress * _Nullable progress) {
-                    __strong typeof(_self) self = _self;
-                    if (!self) return;
-                    if (self->_progress) self->_progress(key, progress);
-                };
-                _executor.taskCompletion = ^(HJTaskKey key,
-                                             HJTaskStage stage,
-                                             id _Nullable callbackInfo,
-                                             NSError * _Nullable error) {
-                    __strong typeof(_self) self = _self;
-                    if (!self) return;
-                    if (self->_completion) self->_completion(key, stage, callbackInfo, error);
-                    [self performSelector:@selector(finishOperation)
-                                 onThread:[self.class taskThread]
-                               withObject:nil
-                            waitUntilDone:NO];
-                };
-                
-                [self performSelector:@selector(startOperation)
-                             onThread:[[self class] taskThread]
-                           withObject:nil
-                        waitUntilDone:NO
-                                modes:@[NSDefaultRunLoopMode]];
-                
-                BOOL allowBackground = _executor.taskAllowBackground;
-                if (allowBackground && HJSharedApplication()) {
-                    __weak __typeof__ (self) _self = self;
-                    if (_taskID == UIBackgroundTaskInvalid) {
-                        _taskID = [HJSharedApplication() beginBackgroundTaskWithExpirationHandler:^{
-                            __strong __typeof (_self) self = _self;
-                            if (!self) return;
-                            if (self) {
-                                [self cancel];
-                            }
-                        }];
-                    }
-                }
-            } else {
-                NSError *error = [NSError errorWithDomain:NSURLErrorDomain
-                                                     code:NSURLErrorFileDoesNotExist
-                                                 userInfo:@{ NSLocalizedDescriptionKey : @"HJTaskOperation executor in nil" }];
-                if (_completion) _completion(_key, HJTaskStageFinished, nil, error);
-                [self performSelector:@selector(finishOperation)
-                             onThread:[self.class taskThread]
-                           withObject:nil
-                        waitUntilDone:NO];
-            }
-        }
-        [_lock unlock];
-    }
-}
-
-- (void)cancel {
-    [_lock lock];
-    if (![self isCancelled]) {
-        [super cancel];
-        if ([self isExecuting]) {
-            [self performSelector:@selector(cancelOperation)
-                         onThread:[[self class] taskThread]
-                       withObject:nil
-                    waitUntilDone:NO
-                            modes:@[NSDefaultRunLoopMode]];
-        } else {
-            self.cancelled = YES;
-            if (self.started) {
-                self.finished = YES;
-            }
-        }
-    }
-    [_lock unlock];
-}
-
-- (void)setExecuting:(BOOL)executing {
-    [_lock lock];
-    if (_executing != executing) {
-        [self willChangeValueForKey:@"isExecuting"];
-        _executing = executing;
-        [self didChangeValueForKey:@"isExecuting"];
-    }
-    [_lock unlock];
+- (BOOL)isRunningTask:(id<HJTaskProtocol>)task {
+    os_unfair_lock_lock(&_lock);
+    BOOL result = task && _task == task;
+    os_unfair_lock_unlock(&_lock);
+    return result;
 }
 
 - (BOOL)isExecuting {
-    [_lock lock];
+    os_unfair_lock_lock(&_lock);
     BOOL executing = _executing;
-    [_lock unlock];
+    os_unfair_lock_unlock(&_lock);
     return executing;
 }
 
-- (void)setFinished:(BOOL)finished {
-    [_lock lock];
-    if (_finished != finished) {
-        [self willChangeValueForKey:@"isFinished"];
-        _finished = finished;
-        [self didChangeValueForKey:@"isFinished"];
-    }
-    [_lock unlock];
-}
-
 - (BOOL)isFinished {
-    [_lock lock];
+    os_unfair_lock_lock(&_lock);
     BOOL finished = _finished;
-    [_lock unlock];
+    os_unfair_lock_unlock(&_lock);
     return finished;
-}
-
-- (void)setCancelled:(BOOL)cancelled {
-    [_lock lock];
-    if (_cancelled != cancelled) {
-        [self willChangeValueForKey:@"isCancelled"];
-        _cancelled = cancelled;
-        [self didChangeValueForKey:@"isCancelled"];
-    }
-    [_lock unlock];
-}
-
-- (BOOL)isCancelled {
-    [_lock lock];
-    BOOL cancelled = _cancelled;
-    [_lock unlock];
-    return cancelled;
-}
-
-- (BOOL)isConcurrent {
-    return YES;
 }
 
 - (BOOL)isAsynchronous {
@@ -358,21 +134,287 @@ static UIApplication *HJSharedApplication() {
 }
 
 + (BOOL)automaticallyNotifiesObserversForKey:(NSString *)key {
-    if ([key isEqualToString:@"isExecuting"] ||
-        [key isEqualToString:@"isFinished"] ||
-        [key isEqualToString:@"isCancelled"]) {
+    if ([key isEqualToString:@"isExecuting"] || [key isEqualToString:@"isFinished"]) {
         return NO;
     }
     return [super automaticallyNotifiesObserversForKey:key];
 }
 
+#pragma mark - Override NSOperation
+
+- (void)start {
+    os_unfair_lock_lock(&_lock);
+    BOOL alreadyStarted = _startCalled;
+    _startCalled = YES;
+    // A task that shouldStartTask has held back asks again (otherwise this does nothing).
+    BOOL askAgain = alreadyStarted && _askingToStart && !_cancellationRequested;
+    if (askAgain) _askingToStart = NO;
+    dispatch_queue_t startedQueue = _taskQueue;
+    qos_class_t startedQoS = _taskQoS;
+    os_unfair_lock_unlock(&_lock);
+    if (alreadyStarted) {
+        if (askAgain) HJTaskAsync(startedQueue, startedQoS, ^{ [self startTaskIfNeeded]; });
+        return;
+    }
+
+    // Until shouldStartTask gives the quality of service to run at.
+    qos_class_t qos = qos_class_self();
+    dispatch_queue_t queue = dispatch_queue_create("com.hj.task.task",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, qos, 0));
+    // Cancellation can enqueue work as soon as isExecuting changes. Wait until KVO is done.
+    dispatch_suspend(queue);
+    [self willChangeValueForKey:@"isExecuting"];
+    os_unfair_lock_lock(&_lock);
+    BOOL shouldStart = !_cancellationRequested;
+    if (shouldStart) {
+        _taskQueue = queue;
+        _taskQoS = qos;
+        _executing = YES;
+    }
+    os_unfair_lock_unlock(&_lock);
+    [self didChangeValueForKey:@"isExecuting"];
+
+    if (shouldStart) {
+        HJTaskAsync(queue, qos, ^{ [self startTaskIfNeeded]; });
+    } else {
+        // Cancellation already owns the delivery, even if the operation queue gets here first.
+        [self finish];
+    }
+    dispatch_resume(queue);
+}
+
+- (void)cancel {
+    if ([self requestCancellation]) [self deliverCancellation];
+}
+
+- (BOOL)requestCancellation {
+    os_unfair_lock_lock(&_lock);
+    BOOL accepted = !_completed && !_cancellationRequested;
+    if (accepted) _cancellationRequested = YES;
+    os_unfair_lock_unlock(&_lock);
+    return accepted;
+}
+
+- (void)deliverCancellation {
+    os_unfair_lock_lock(&_lock);
+    // Does not change any more: once the cancellation is requested, -start sets no queue.
+    dispatch_queue_t queue = _taskQueue;
+    qos_class_t qos = _taskQoS;
+    os_unfair_lock_unlock(&_lock);
+    [super cancel];
+
+    if (!queue) {
+        [self completeWithStage:HJTaskStageCancelled callbackInfo:nil error:nil finishOperation:NO];
+        return;
+    }
+
+    HJTaskAsync(queue, qos, ^{
+        os_unfair_lock_lock(&self->_lock);
+        BOOL taskEnded = self->_completionQueued;
+        os_unfair_lock_unlock(&self->_lock);
+        // A task that already called its completion has no work left to stop.
+        if (self->_taskStarted && !taskEnded) {
+            @autoreleasepool {
+                [self->_task cancelTask];
+            }
+        }
+        [self completeWithStage:HJTaskStageCancelled callbackInfo:nil error:nil finishOperation:YES];
+    });
+}
+
+#pragma mark - Private
+
+/// Runs on _taskQueue.
+- (void)startTaskIfNeeded {
+    // When this returns early, the block enqueued by -cancel completes the operation.
+    if (_taskStarted || self.shouldNotStartTask) return;
+    if (_shouldStartTask) {
+        os_unfair_lock_lock(&_lock);
+        _askingToStart = YES;
+        os_unfair_lock_unlock(&_lock);
+        qos_class_t qos = QOS_CLASS_UNSPECIFIED;
+        if (!_shouldStartTask(self, &qos)) return;
+        os_unfair_lock_lock(&_lock);
+        _askingToStart = NO;
+        // Changed since this queue was made: the task goes on, and stays, on one at the new QoS.
+        // Nothing waits on this one: the task has not been told to cancel, nor called its completion,
+        // and has no background time yet. Everything later reads _taskQueue under the lock.
+        dispatch_queue_t newQueue = nil;
+        if (qos != QOS_CLASS_UNSPECIFIED && qos != _taskQoS
+            && !_cancellationRequested && !_completionQueued && !_completed) {
+            newQueue = dispatch_queue_create("com.hj.task.task",
+                dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, qos, 0));
+            _taskQueue = newQueue;
+            _taskQoS = qos;
+        }
+        os_unfair_lock_unlock(&_lock);
+        if (newQueue) {
+            HJTaskAsync(newQueue, qos, ^{ [self startConfirmedTask]; });
+            return;
+        }
+    }
+    [self startConfirmedTask];
+}
+
+/// Runs on _taskQueue.
+- (void)startConfirmedTask {
+    if (self.shouldNotStartTask) return;
+    [self beginBackgroundTaskIfNeeded:_task];
+    // Cancelled or expired in the meantime.
+    if (self.shouldNotStartTask) return;
+    _taskStarted = YES;
+    @autoreleasepool {
+        [_task startTask];
+    }
+}
+
+- (BOOL)shouldNotStartTask {
+    os_unfair_lock_lock(&_lock);
+    BOOL result = _cancellationRequested || _backgroundExpired;
+    os_unfair_lock_unlock(&_lock);
+    return result;
+}
+
+- (void)reportProgress:(NSProgress *)progress {
+    os_unfair_lock_lock(&_lock);
+    HJTaskProgressHandler block = (_completed || _cancellationRequested) ? nil : _progress;
+    os_unfair_lock_unlock(&_lock);
+    if (block) block(progress);
+}
+
+- (void)enqueueCompletionWithInfo:(id)callbackInfo error:(NSError *)error {
+    os_unfair_lock_lock(&_lock);
+    dispatch_queue_t queue = _taskQueue;
+    qos_class_t qos = _taskQoS;
+    BOOL shouldEnqueue = queue && !_completionQueued && !_completed && !_cancellationRequested;
+    if (shouldEnqueue) _completionQueued = YES;
+    os_unfair_lock_unlock(&_lock);
+    if (!shouldEnqueue) return;
+
+    // The task can invoke its completion inline. Keep the task and its concurrency slot
+    // occupied until startTask (or cancelTask) returns to this serial queue.
+    HJTaskAsync(queue, qos, ^{
+        [self completeWithStage:HJTaskStageFinished callbackInfo:callbackInfo error:error finishOperation:YES];
+    });
+}
+
+/// Frees the concurrency slot. The background task goes on until the result is delivered.
+- (void)finish {
+    [self willChangeValueForKey:@"isExecuting"];
+    [self willChangeValueForKey:@"isFinished"];
+    os_unfair_lock_lock(&_lock);
+    _executing = NO;
+    _finished = YES;
+    os_unfair_lock_unlock(&_lock);
+    [self didChangeValueForKey:@"isFinished"];
+    [self didChangeValueForKey:@"isExecuting"];
+}
+
+- (void)completeWithStage:(HJTaskStage)stage
+             callbackInfo:(id)callbackInfo
+                    error:(NSError *)error
+          finishOperation:(BOOL)finishOperation {
+    // Released when this method returns, after the unlock: these can be the last references to the
+    // task and other objects of the caller, whose dealloc can call back into the operation.
+    NS_VALID_UNTIL_END_OF_SCOPE HJTaskProgressHandler progress = nil;
+    NS_VALID_UNTIL_END_OF_SCOPE id<HJTaskProtocol> task = nil;
+    os_unfair_lock_lock(&_lock);
+    if (_completed || (stage == HJTaskStageFinished && _cancellationRequested)) {
+        os_unfair_lock_unlock(&_lock);
+        return;
+    }
+    _completed = YES;
+    HJTaskOperationCompletion completion = _completion;
+    _completion = nil;
+    progress = _progress;
+    _progress = nil;
+    task = _task;
+    _task = nil;
+    os_unfair_lock_unlock(&_lock);
+
+    if (stage == HJTaskStageCancelled) {
+        error = HJTaskMakeError(HJTaskErrorCancelled, @"HJTask cancelled");
+    }
+
+    task.taskProgress = nil;
+    task.taskCompletion = nil;
+    if (finishOperation) [self finish];
+    if (completion) {
+        @autoreleasepool {
+            completion(stage, callbackInfo, error);
+        }
+    } else {
+        [self endBackgroundTask];
+    }
+}
+
+#pragma mark - Background task
+
+- (void)beginBackgroundTaskIfNeeded:(id<HJTaskProtocol>)task {
+#if HJ_TASK_BACKGROUND_TASK
+    if (![task respondsToSelector:@selector(taskAllowBackground)] || !task.taskAllowBackground) return;
+    UIApplication *app = HJSharedApplication();
+    if (!app) return;
+    
+    __weak typeof(self) weakSelf = self;
+    UIBackgroundTaskIdentifier taskID = [app beginBackgroundTaskWithExpirationHandler:^{
+        [weakSelf backgroundTaskExpired];
+    }];
+    if (taskID == UIBackgroundTaskInvalid) return;  // no background time: the task runs without it
+
+    os_unfair_lock_lock(&_lock);
+    BOOL expired = _backgroundExpired;
+    BOOL cancelled = _cancellationRequested;
+    if (!expired) _backgroundTaskID = taskID;
+    os_unfair_lock_unlock(&_lock);
+    if (expired) {
+        // The expiration handler ran before there was an ID to end.
+        [app endBackgroundTask:taskID];
+    } else if (cancelled) {
+        [self endBackgroundTask];
+    }
+#endif
+}
+
+#if HJ_TASK_BACKGROUND_TASK
+/// Called by UIKit on the main thread.
+- (void)backgroundTaskExpired {
+    os_unfair_lock_lock(&_lock);
+    _backgroundExpired = YES;
+    os_unfair_lock_unlock(&_lock);
+    [self cancel];
+    // The expiration handler has to end the background task before it returns.
+    [self endBackgroundTask];
+}
+#endif
+
+- (void)endBackgroundTask {
+#if HJ_TASK_BACKGROUND_TASK
+    if (!NSThread.isMainThread) {
+        os_unfair_lock_lock(&_lock);
+        BOOL needed = _backgroundTaskID != UIBackgroundTaskInvalid;
+        os_unfair_lock_unlock(&_lock);
+        // Always ended on the main thread, where the expiration handler runs. Otherwise the handler
+        // could find the ID cleared and return before UIKit got the end from the other thread.
+        if (needed) dispatch_async(dispatch_get_main_queue(), ^{ [self endBackgroundTask]; });
+        return;
+    }
+    os_unfair_lock_lock(&_lock);
+    UIBackgroundTaskIdentifier taskID = _backgroundTaskID;
+    _backgroundTaskID = UIBackgroundTaskInvalid;
+    os_unfair_lock_unlock(&_lock);
+    if (taskID != UIBackgroundTaskInvalid) {
+        [HJSharedApplication() endBackgroundTask:taskID];
+    }
+#endif
+}
+
 - (NSString *)description {
-    NSMutableString *string = [NSMutableString stringWithFormat:@"<%@: %p ",self.class, self];
-    [string appendFormat:@" executing:%@", [self isExecuting] ? @"YES" : @"NO"];
-    [string appendFormat:@" finished:%@", [self isFinished] ? @"YES" : @"NO"];
-    [string appendFormat:@" cancelled:%@", [self isCancelled] ? @"YES" : @"NO"];
-    [string appendString:@">"];
-    return string;
+    return [NSString stringWithFormat:@"<%@: %p key:%@ executing:%@ finished:%@ cancelled:%@>",
+            self.class, self, _key,
+            self.isExecuting ? @"YES" : @"NO",
+            self.isFinished ? @"YES" : @"NO",
+            self.isCancelled ? @"YES" : @"NO"];
 }
 
 @end

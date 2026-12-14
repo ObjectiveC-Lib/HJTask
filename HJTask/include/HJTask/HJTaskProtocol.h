@@ -1,0 +1,103 @@
+//
+//  HJTaskProtocol.h
+//  HJTask
+//
+//  Created by navy on 2020/12/30.
+//  Copyright © 2020 navy. All rights reserved.
+//
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// How a task ended.
+typedef NS_ENUM(NSInteger, HJTaskStage) {
+    HJTaskStageCancelled = 0,
+    HJTaskStageFinished  = 1, /// ran and succeeded or failed (see error).
+    HJTaskStageRejected  = 2, /// never ran: the task was still running from an earlier submission (HJTaskErrorBusy).
+};
+
+FOUNDATION_EXPORT NSErrorDomain const HJTaskErrorDomain;
+
+typedef NS_ERROR_ENUM(HJTaskErrorDomain, HJTaskError) {
+    /// The task was cancelled (cancelWithKey:, cancelAll, replaced by a task with the same key,
+    /// background time expired, or the manager was deallocated).
+    HJTaskErrorCancelled = 1,
+    /// The task object was submitted again before its previous run ended. Nothing was started.
+    HJTaskErrorBusy      = 2,
+};
+
+/// Identifies a task inside a HJTaskManager. Any non-empty string is a valid key.
+/// Tasks submitted with the same key replace each other.
+typedef NSString * HJTaskKey;
+
+#pragma mark - Callbacks of HJTaskManager
+
+/// progress: progress of the task, nil if unknown.
+typedef void (NS_SWIFT_SENDABLE ^HJTaskProgressBlock)(HJTaskKey key, NSProgress * _Nullable progress);
+
+/// stage HJTaskStageCancelled comes with an HJTaskErrorCancelled error, HJTaskStageRejected with an
+/// HJTaskErrorBusy error; neither has a callbackInfo. callbackInfo is the value the task ended with
+/// (see HJTaskCompletionHandler).
+typedef void (NS_SWIFT_SENDABLE ^HJTaskCompletionBlock)(HJTaskKey key,
+                                                        HJTaskStage stage,
+                                                        id NS_SWIFT_SENDABLE _Nullable callbackInfo,
+                                                        NSError * _Nullable error);
+
+#pragma mark - Task
+
+/// Called by a task to report its progress.
+typedef void (NS_SWIFT_SENDABLE ^HJTaskProgressHandler)(NSProgress * _Nullable progress);
+
+/// Called once by a task when it ends: a result (callbackInfo) or an error.
+/// callbackInfo is handed to another thread (the callback queue), so it must be safe to share:
+/// an immutable value (NSString, NSNumber, NSData, an immutable collection of such...). In Swift
+/// it is `(any Sendable)?`.
+typedef void (NS_SWIFT_SENDABLE ^HJTaskCompletionHandler)(id NS_SWIFT_SENDABLE _Nullable callbackInfo, NSError * _Nullable error);
+
+/// A task run by HJTaskManager. Subclass HJBaseTask, or implement the protocol yourself.
+///
+/// The task implements startTask / cancelTask, reports progress through taskProgress and calls
+/// taskCompletion once when it ends. startTask and cancelTask of one task are called one after
+/// the other on a background queue, never at the same time; the properties are set and read from
+/// other threads, so they must be thread safe (atomic).
+///
+/// Capture the progress and completion blocks in startTask before starting asynchronous work.
+/// Each block belongs to that submission. If the object is reused, its properties hold the
+/// new submission's blocks.
+///
+/// HJTaskManager reports cancellation after cancelTask returns and ignores callbacks from the
+/// cancelled submission. A task cancelled before it starts, or after it called its completion
+/// block, gets no cancelTask.
+@protocol HJTaskProtocol <NSObject>
+/// Tasks with the same key replace each other in a HJTaskManager. HJTaskManager sets a unique key
+/// on a task submitted without one.
+@property (copy, nullable) HJTaskKey taskKey;
+/// Set by HJTaskManager before startTask, nil once the task ended.
+@property (copy, nullable) HJTaskProgressHandler taskProgress;
+/// Set by HJTaskManager before startTask, nil once the task ended. Call it once when the task ends.
+@property (copy, nullable) HJTaskCompletionHandler taskCompletion;
+
+- (void)startTask;
+- (void)cancelTask;
+
+@optional
+/// Keep running for a while when the app goes to the background (iOS, tvOS), until completion has
+/// been called or the time is up (the task is then cancelled). Default: NO.
+@property (readonly) BOOL taskAllowBackground;
+@end
+
+/// A base class for tasks: stores the HJTaskProtocol properties. Subclasses override startTask /
+/// cancelTask (the implementations here do nothing). Its properties are atomic.
+@interface HJBaseTask : NSObject <HJTaskProtocol>
+@property (copy, nullable) HJTaskKey taskKey;
+@property (copy, nullable) HJTaskProgressHandler taskProgress;
+@property (copy, nullable) HJTaskCompletionHandler taskCompletion;
+/// Default: NO.
+@property (assign) BOOL taskAllowBackground;
+
+- (void)startTask;
+- (void)cancelTask;
+@end
+
+NS_ASSUME_NONNULL_END
