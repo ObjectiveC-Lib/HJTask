@@ -84,7 +84,7 @@ final class HJTaskSwiftTests: XCTestCase {
         task.onStart = { started.fulfill() }
         let manager = self.manager!
         let run = Task { try await manager.runTask(task) }
-        await fulfillment(of: [started], timeout: 5)
+        await fulfillment(of: [started], timeout: 30)
         manager.cancel(key: "cancel-me")
         do {
             _ = try await run.value
@@ -102,7 +102,7 @@ final class HJTaskSwiftTests: XCTestCase {
         task.onStart = { started.fulfill() }
         let manager = self.manager!
         let run = Task { try await manager.runTask(task) }
-        await fulfillment(of: [started], timeout: 5)
+        await fulfillment(of: [started], timeout: 30)
         manager.cancel(task: task)
         do {
             _ = try await run.value
@@ -118,7 +118,7 @@ final class HJTaskSwiftTests: XCTestCase {
         task.onStart = { started.fulfill() }
         let manager = self.manager!
         let first = Task { try await manager.runTask(task) }
-        await fulfillment(of: [started], timeout: 5)
+        await fulfillment(of: [started], timeout: 30)
         do {
             _ = try await manager.runTask(task)
             XCTFail("expected a busy error")
@@ -135,7 +135,7 @@ final class HJTaskSwiftTests: XCTestCase {
         let started = expectation(description: "existing submission started")
         existing.onStart = { started.fulfill() }
         let first = Task { try await manager.runTask(existing) }
-        await fulfillment(of: [started], timeout: 5)
+        await fulfillment(of: [started], timeout: 30)
 
         let token = HJTaskCancellationToken()
         token.cancel()
@@ -157,7 +157,7 @@ final class HJTaskSwiftTests: XCTestCase {
         let started = expectation(description: "existing submission started")
         task.onStart = { started.fulfill() }
         let first = Task { try await manager.runTask(task) }
-        await fulfillment(of: [started], timeout: 5)
+        await fulfillment(of: [started], timeout: 30)
 
         let token = HJTaskCancellationToken()
         token.cancel()
@@ -178,7 +178,7 @@ final class HJTaskSwiftTests: XCTestCase {
         let started = expectation(description: "existing submission started")
         task.onStart = { started.fulfill() }
         let first = Task { try await manager.runTask(task) }
-        await fulfillment(of: [started], timeout: 5)
+        await fulfillment(of: [started], timeout: 30)
 
         let token = HJTaskCancellationToken()
         do {
@@ -200,7 +200,7 @@ final class HJTaskSwiftTests: XCTestCase {
         task.onStart = { started.fulfill() }
         let manager = self.manager!
         let run = Task { try await manager.runCancellableTask(task) }
-        await fulfillment(of: [started], timeout: 5)
+        await fulfillment(of: [started], timeout: 30)
         run.cancel()
         do {
             _ = try await run.value

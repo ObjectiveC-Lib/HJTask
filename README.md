@@ -6,8 +6,10 @@
 
 ### CocoaPods
 
+HJTask 2.x 还没有发布到 CocoaPods 的公共仓库，需要指定 Git 地址：
+
 ```ruby
-pod 'HJTask'
+pod 'HJTask', :git => 'https://github.com/ObjectiveC-Lib/HJTask.git', :tag => '2.1.0'
 ```
 
 ### Swift Package Manager
@@ -22,7 +24,7 @@ https://github.com/ObjectiveC-Lib/HJTask.git
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ObjectiveC-Lib/HJTask.git", from: "2.0.0")
+    .package(url: "https://github.com/ObjectiveC-Lib/HJTask.git", from: "2.1.0")
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
@@ -44,7 +46,7 @@ import HJTask              // Swift
 注意：
 
 - 纯 Objective-C 库，SPM 和 CocoaPods 下都是模块 `HJTask`，也可以写 `@import HJTask;`。
-- 支持 iOS 15+、macOS 12+、tvOS 15+、watchOS 8+（SPM 需要 Xcode 16+）。后台执行（`taskAllowBackground`）只在 iOS / tvOS 上生效。
+- 支持 iOS 15+、macOS 12+、tvOS 15+、watchOS 8+（SPM 需要 Xcode 16+）。后台执行（`taskAllowBackground`）只在 iOS / tvOS 的 App 里生效，在 App Extension 里不起作用。
 
 ## 使用
 
@@ -109,8 +111,17 @@ extension HJTaskManager {
 
 说明：
 
+- `startTask` 要尽快返回，把耗时工作放到别的队列或异步 API 里。直接在 `startTask` 里干活的任务无法中途取消：`cancelTask` 和取消回调（包括后台时间到期）都要等 `startTask` 返回。它还会占住一个线程，默认不限并发时，大量这样的任务会耗尽进程的线程、拖慢无关的工作，必须阻塞时请设置 `maxConcurrentTaskCount`。
+- 同 key 替换时，新任务不等旧任务的 `cancelTask` 返回就可能开始，两者会短暂同时工作。任务会写同一个文件等共用资源时，请自行隔离，或把 `maxConcurrentTaskCount` 设为 1。
+- `taskCompletion` 只由 `HJTaskManager` 设置：它不为 nil 就表示任务正在运行，自己设置后再提交会一直收到 `HJTaskErrorBusy`。
+- 传入 nil 任务（Objective-C）时不启动任何任务，直接收到 `HJTaskStageRejected` 和 `HJTaskErrorInvalidTask`，返回空字符串。
+- `progress` 和 `completion` 最后在回调队列上释放，只被它们持有的对象（例如界面对象）也在那里释放。
+- 同一个 `HJTaskCancellationToken` 可以跨多个 Manager 共用。取消令牌后，仍在排队的关联任务不会因其他任务释放名额而启动。使用其他令牌或未使用令牌的任务不受影响。
+- `cancelAll` 或取消令牌时，任务如果刚通过启动前的最后检查，仍可能调用 `startTask`，随后照常取消；如果它在取消生效前就已结束，则按正常完成回调。
 - `completion` 对每个任务只回调一次。任务被取消时由 `HJTaskManager` 回调 `HJTaskStageCancelled`，任务之后再调用本次执行捕获的回调会被忽略；排队中被取消的任务不会收到 `cancelTask`。
 - 任务结束后 `taskProgress` / `taskCompletion` 会被置为 nil，任务对象可以再次提交（包括在 completion 里提交）；还没结束就再次提交同一个任务对象（包括从多个线程、多个 Manager 同时提交），只有一次会运行，其余直接收到 `HJTaskStageRejected` 和 `HJTaskErrorBusy`。
+- 管理器按字符串内容保存 key。准备任务期间，属性访问器或 KVO 回调同步重入提交同一对象也会被拒绝。重入时返回已知的 key，尚未读取到 key 时返回空字符串。已取消的令牌仍优先返回取消结果。
+- 其他线程同时提交同一对象时，会等它准备完再返回。因此在属性访问器或 KVO 回调里，不要同步等待会提交同一对象的其他线程，也不要让两个线程各自在其中提交对方正在准备的任务，否则会死锁。
 - 同一个任务的 `startTask` / `cancelTask` 在后台串行调用。正在执行的调用返回后才释放任务和并发名额。异步任务应在 `startTask` 中保存本次的回调，后续工作始终调用保存的 block。
 - `progress` 会合并：更新比回调队列处理得快时，只回调最新的一次；`completion` 总在最后一次 `progress` 之后。`callbackQueue` 是并发队列时也按串行回调；重复设置同一个队列不影响串行，换成别的队列后，之前和之后提交的任务的回调可能重叠。
 - `HJTaskManager` 释放时会取消它的所有任务。

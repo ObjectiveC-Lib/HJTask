@@ -13,7 +13,7 @@
   "packages": [
     {
       "kind": "local",
-      "path": "../../HJTask",
+      "path": "..",
     },
   ],
   "files": [
@@ -39,7 +39,7 @@
       ],
       "package-product-members": [
         {
-          "package": "HJTask",
+          "package": "..",
           "product-name": "HJTask",
           "build-phase": { "build-phase": "frameworks" },
         },

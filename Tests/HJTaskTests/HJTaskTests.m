@@ -8,9 +8,18 @@
 #import <objc/runtime.h>
 #import <os/lock.h>
 #import <HJTask/HJTask.h>  // the same import works with SPM and CocoaPods
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || TARGET_OS_TV
 #import <UIKit/UIKit.h>
 #endif
+
+/// For what has to happen. Generous: a busy machine (CI, Thread Sanitizer) can be seconds late, and
+/// the wait ends as soon as it happens. Inverted expectations have short timeouts of their own.
+static const NSTimeInterval HJTestTimeout = 30;
+/// For the tests with thousands of submissions: on an overloaded machine they took over 30 seconds.
+static const NSTimeInterval HJStressTimeout = 120;
+static dispatch_time_t HJTestDeadline(void) {
+    return dispatch_time(DISPATCH_TIME_NOW, (int64_t)(HJTestTimeout * NSEC_PER_SEC));
+}
 
 #pragma mark - Test task
 
@@ -95,6 +104,42 @@
 }
 @end
 
+@interface HJKeyObserver : NSObject
+@property (nonatomic, copy) void (^onKey)(HJBaseTask *);
+@end
+
+@implementation HJKeyObserver
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    self.onKey(object);
+}
+@end
+
+@interface HJReentrantTask : HJTestTask
+@property (nonatomic, copy) void (^onInstall)(HJBaseTask *);
+@end
+
+@implementation HJReentrantTask
+- (void)setTaskProgress:(HJTaskProgressHandler)progress {
+    if (progress && self.onInstall) self.onInstall(self);
+    [super setTaskProgress:progress];
+}
+@end
+
+/// Immutable subclass that survives -copy. The manager must never hash it directly.
+@interface HJCustomKey : NSString
+@property (atomic) BOOL hashed;
+@end
+
+@implementation HJCustomKey
+- (NSUInteger)length { return [@"🔑key" length]; }
+- (unichar)characterAtIndex:(NSUInteger)index { return [@"🔑key" characterAtIndex:index]; }
+- (id)copyWithZone:(NSZone *)zone { return self; }
+- (NSUInteger)hash {
+    self.hashed = YES;
+    return [@"🔑key" hash];
+}
+@end
+
 /// Calls onDealloc when the last reference goes away.
 @interface HJHookProgress : NSProgress
 @property (atomic, copy) void (^onDealloc)(void);
@@ -118,12 +163,42 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
 
 /// Declared in HJTaskOperation.h, which is not public.
 @interface HJTaskOperation : NSOperation
+@property (nonatomic, copy) BOOL (^shouldStartTask)(HJTaskOperation *, qos_class_t *);
+- (BOOL)requestCancellation;
 - (instancetype)initWithKey:(HJTaskKey)key
                        task:(id<HJTaskProtocol>)task
                    progress:(nullable HJTaskProgressHandler)progress
                  completion:(nullable void (^)(HJTaskStage stage, id _Nullable callbackInfo, NSError * _Nullable error))completion;
 - (void)deliverCancellation;
+- (void)completeWithStage:(HJTaskStage)stage callbackInfo:(id)callbackInfo error:(NSError *)error finishOperation:(BOOL)finishOperation;
 - (void)endBackgroundTask;
+@end
+
+@interface HJTaskManager (SlotTesting)
+- (BOOL)confirmSlotOfOperation:(HJTaskOperation *)operation qos:(qos_class_t *)qos;
+@end
+
+/// Pause only the first slot check for each pending task. Retries must run freely.
+@interface HJSlotTestManager : HJTaskManager
+@property (nonatomic, copy) void (^beforeCheck)(NSString *);
+@property (nonatomic, copy) void (^afterWithdrawal)(NSString *);
+@end
+
+@implementation HJSlotTestManager {
+    BOOL _checkedB, _checkedC;
+}
+- (BOOL)confirmSlotOfOperation:(HJTaskOperation *)operation qos:(qos_class_t *)qos {
+    NSString *key = operation.name;
+    BOOL first = NO;
+    @synchronized (self) {
+        if ([key isEqualToString:@"B"] && !_checkedB) first = _checkedB = YES;
+        if ([key isEqualToString:@"C"] && !_checkedC) first = _checkedC = YES;
+    }
+    if (first) self.beforeCheck(key);
+    BOOL accepted = [super confirmSlotOfOperation:operation qos:qos];
+    if (first && !accepted) self.afterWithdrawal(key);
+    return accepted;
+}
 @end
 
 #pragma mark - Tests
@@ -180,9 +255,9 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(error.code, HJTaskErrorCancelled);
         [done fulfill];
     }];
-    [self waitForExpectations:@[started] timeout:5];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     [self.manager cancelWithKey:key];
-    [self waitForExpectations:@[done] timeout:5];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTAssertEqual(task.cancelCount, 1);
 }
 
@@ -203,9 +278,9 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(stage, HJTaskStageFinished);
         [next fulfill];
     }];
-    [self waitForExpectations:@[started] timeout:5];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     [self.manager cancelWithKey:key];
-    [self waitForExpectations:@[cancelled, next] timeout:5 enforceOrder:YES];
+    [self waitForExpectations:@[cancelled, next] timeout:HJTestTimeout enforceOrder:YES];
 }
 
 - (void)testCancelQueuedTaskNeverStarts {
@@ -224,7 +299,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [queuedDone fulfill];
     }];
     [self.manager cancelWithKey:key];
-    [self waitForExpectations:@[queuedDone, firstDone] timeout:5];
+    [self waitForExpectations:@[queuedDone, firstDone] timeout:HJTestTimeout];
     XCTAssertEqual(queued.startCount, 0);
     XCTAssertEqual(queued.cancelCount, 0);
 }
@@ -245,7 +320,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(stage, HJTaskStageFinished);
         [newerDone fulfill];
     }];
-    [self waitForExpectations:@[olderDone, newerDone] timeout:5 enforceOrder:YES];
+    [self waitForExpectations:@[olderDone, newerDone] timeout:HJTestTimeout enforceOrder:YES];
     XCTAssertEqualObjects(key, @"same");
 }
 
@@ -265,9 +340,9 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(stage, HJTaskStageCancelled);
         [newerDone fulfill];
     }];
-    [self waitForExpectations:@[olderDone] timeout:5];
+    [self waitForExpectations:@[olderDone] timeout:HJTestTimeout];
     [self.manager cancelWithKey:@"k"];
-    [self waitForExpectations:@[newerDone] timeout:1];
+    [self waitForExpectations:@[newerDone] timeout:HJTestTimeout];
 }
 
 - (void)testCompletionCalledOnce {
@@ -280,10 +355,10 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqualObjects(info, @"done");
         [done fulfill];
     }];
-    [self waitForExpectations:@[done] timeout:5];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTestExpectation *wait = [self expectationWithDescription:@"wait"];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [wait fulfill]; });
-    [self waitForExpectations:@[wait] timeout:2];
+    [self waitForExpectations:@[wait] timeout:HJTestTimeout];
     XCTAssertEqual(calls, 1);
 }
 
@@ -303,8 +378,206 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(error.code, HJTaskErrorBusy);
         [second fulfill];
     }];
-    [self waitForExpectations:@[second, first] timeout:5 enforceOrder:YES];
+    [self waitForExpectations:@[second, first] timeout:HJTestTimeout enforceOrder:YES];
     XCTAssertEqual(task.startCount, 1);
+}
+
+/// Objective-C callers can pass nil whatever the annotations say: they get an error, and nothing is kept.
+- (void)testNilTaskIsRejected {
+    HJTaskManager *manager = self.manager;
+    manager.maxConcurrentTaskCount = 1;
+    id<HJTaskProtocol> none = nil;
+    XCTestExpectation *rejected = [self expectationWithDescription:@"rejected"];
+    XCTAssertEqualObjects([manager runTask:none progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertTrue(NSThread.isMainThread);
+        XCTAssertEqual(stage, HJTaskStageRejected);
+        XCTAssertEqualObjects(error.domain, HJTaskErrorDomain);
+        XCTAssertEqual(error.code, HJTaskErrorInvalidTask);
+        [rejected fulfill];
+    }], @"");
+    XCTestExpectation *failed = [self expectationWithDescription:@"completionHandler"];
+    [manager runTask:none completionHandler:^(id info, NSError *error) {
+        XCTAssertEqual(error.code, HJTaskErrorInvalidTask);
+        [failed fulfill];
+    }];
+    HJTaskCancellationToken *token = [HJTaskCancellationToken new];
+    [token cancel];
+    XCTestExpectation *cancelled = [self expectationWithDescription:@"cancelled token comes first"];
+    [manager runTask:none cancellationToken:token completionHandler:^(id info, NSError *error) {
+        XCTAssertEqual(error.code, HJTaskErrorCancelled);
+        [cancelled fulfill];
+    }];
+    XCTAssertEqual(manager.taskCount, 0u);
+    // The only slot is free.
+    XCTestExpectation *done = [self expectationWithDescription:@"next task"];
+    [manager runTask:[HJTestTask new] progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageFinished);
+        [done fulfill];
+    }];
+    [self waitForExpectations:@[rejected, failed, cancelled, done] timeout:HJTestTimeout];
+}
+
+- (void)testNilCompletionHandlerIsAllowed {
+    void (^none)(id, NSError *) = nil;
+    for (int i = 0; i < 2; i++) {
+        HJHookTask *task = [HJHookTask new];
+        XCTestExpectation *started = [self expectationWithDescription:@"started"];
+        task.onStart = ^(HJHookTask *runningTask) {
+            runningTask.taskCompletion(nil, nil);
+            [started fulfill];
+        };
+        if (i == 0) [self.manager runTask:task completionHandler:none];
+        else [self.manager runTask:task cancellationToken:nil completionHandler:none];
+        [self waitForExpectations:@[started] timeout:HJTestTimeout];
+    }
+}
+
+/// A task may use itself as its lock for as long as it wants: a submission does not wait for it.
+- (void)testBusyRejectionDoesNotWaitForLockOfTask {
+    HJHookTask *task = [HJHookTask new];
+    dispatch_semaphore_t submitted = dispatch_semaphore_create(0);
+    XCTestExpectation *started = [self expectationWithDescription:@"started"];
+    XCTestExpectation *finished = [self expectationWithDescription:@"finished"];
+    XCTestExpectation *rejected = [self expectationWithDescription:@"rejected"];
+    __block BOOL rejectedInTime = NO;
+    task.onStart = ^(HJHookTask *runningTask) {
+        @synchronized (runningTask) {
+            [started fulfill];
+            rejectedInTime = dispatch_semaphore_wait(submitted, HJTestDeadline()) == 0;
+        }
+        runningTask.taskCompletion(nil, nil);
+    };
+    [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        [finished fulfill];
+    }];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
+    [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageRejected);
+        [rejected fulfill];
+    }];
+    dispatch_semaphore_signal(submitted);
+    [self waitForExpectations:@[rejected, finished] timeout:HJTestTimeout];
+    XCTAssertTrue(rejectedInTime, @"runTask waited for the lock of the task");
+}
+
+/// What only the callbacks hold (a view controller...) is released on the callback queue, here the main
+/// queue, even when the queue of the task is held back right after it handed over the completion.
+- (void)testCallbacksAreReleasedOnCallbackQueue {
+    for (int mode = 0; mode < 3; mode++) {  // completion only, progress only, both
+        __block BOOL onMain = NO;
+        XCTestExpectation *released = [self expectationWithDescription:@"released"];
+        released.expectedFulfillmentCount = mode == 2 ? 2 : 1;
+        dispatch_block_t restore = HJReplaceMethod(HJTaskOperation.class, @selector(completeWithStage:callbackInfo:error:finishOperation:), ^id(IMP original) {
+            return ^(HJTaskOperation *operation, HJTaskStage stage, id info, NSError *error, BOOL finish) {
+                // Keeps the block that the operation calls until the main queue had its turn.
+                __attribute__((objc_precise_lifetime)) id held = [operation valueForKey:@"completion"];
+                ((void (*)(id, SEL, HJTaskStage, id, NSError *, BOOL))original)(operation, @selector(completeWithStage:callbackInfo:error:finishOperation:), stage, info, error, finish);
+                dispatch_sync(dispatch_get_main_queue(), ^{});
+                (void)held;
+            };
+        });
+        @autoreleasepool {
+            HJHookTask *task = [HJHookTask new];
+            task.onStart = ^(HJHookTask *runningTask) { runningTask.taskCompletion(nil, nil); };
+            HJHookProgress *(^probe)(void) = ^{
+                HJHookProgress *object = [HJHookProgress new];
+                object.onDealloc = ^{
+                    onMain = NSThread.isMainThread;
+                    XCTAssertTrue(onMain, @"mode %d", mode);
+                    [released fulfill];
+                };
+                return object;
+            };
+            HJTaskProgressBlock progress = nil;
+            HJTaskCompletionBlock completion = nil;
+            if (mode != 1) {
+                HJHookProgress *object = probe();
+                completion = ^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) { (void)object; };
+            }
+            if (mode != 0) {
+                HJHookProgress *object = probe();
+                progress = ^(HJTaskKey key, NSProgress *value) { (void)object; };
+            }
+            [self.manager runTask:task progress:progress completion:completion];
+        }
+        [self waitForExpectations:@[released] timeout:HJTestTimeout];
+        restore();
+    }
+}
+
+- (void)testKeyObserverCannotReplaceSubmissionDuringSetup {
+    HJTaskManager *manager = self.manager;
+    manager.maxConcurrentTaskCount = 1;
+    HJTestTask *task = [HJTestTask new];
+    XCTestExpectation *rejected = [self expectationWithDescription:@"observer rejected"];
+    XCTestExpectation *finished = [self expectationWithDescription:@"original finished"];
+    HJKeyObserver *observer = [HJKeyObserver new];
+    observer.onKey = ^(HJBaseTask *observed) {
+        NSString *nested = [manager runTask:observed progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+            XCTAssertEqual(stage, HJTaskStageRejected);
+            XCTAssertEqual(error.code, HJTaskErrorBusy);
+            [rejected fulfill];
+        }];
+        XCTAssertEqualObjects(nested, observed.taskKey);
+    };
+    [task addObserver:observer forKeyPath:@"taskKey" options:0 context:NULL];
+    [manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageFinished);
+        XCTAssertEqualObjects(info, @"done");
+        [finished fulfill];
+    }];
+    [task removeObserver:observer forKeyPath:@"taskKey"];
+    [self waitForExpectations:@[rejected, finished] timeout:HJTestTimeout];
+    XCTAssertEqual(task.startCount, 1);
+    XCTAssertEqual(manager.taskCount, 0u);
+    XCTAssertNil(task.taskCompletion);
+}
+
+- (void)testSetterReentryAcrossManagers {
+    HJTaskManager *other = [HJTaskManager new];
+    HJReentrantTask *task = [HJReentrantTask new];
+    task.taskKey = @"existing";
+    XCTestExpectation *rejected = [self expectationWithDescription:@"other manager rejected"];
+    XCTestExpectation *finished = [self expectationWithDescription:@"original finished"];
+    task.onInstall = ^(HJBaseTask *installing) {
+        ((HJReentrantTask *)installing).onInstall = nil;
+        [other runTask:installing progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+            XCTAssertEqualObjects(key, @"existing");
+            XCTAssertEqual(stage, HJTaskStageRejected);
+            XCTAssertEqual(error.code, HJTaskErrorBusy);
+            [rejected fulfill];
+        }];
+    };
+    [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageFinished);
+        [finished fulfill];
+    }];
+    [self waitForExpectations:@[rejected, finished] timeout:HJTestTimeout];
+    XCTAssertEqual(task.startCount, 1);
+    XCTAssertEqual(other.taskCount, 0u);
+}
+
+- (void)testCustomKeyIsSnapshottedBeforeDictionaryAccess {
+    HJCustomKey *key = [HJCustomKey new];
+    for (int i = 0; i < 2; i++) {
+        HJBaseTask *task = [HJBaseTask new];
+        task.taskKey = key;
+        XCTestExpectation *cancelled = [self expectationWithDescription:@"cancelled"];
+        NSString *submitted = [self.manager runTask:task progress:nil completion:^(HJTaskKey result, HJTaskStage stage, id info, NSError *error) {
+            XCTAssertEqualObjects(result, @"🔑key");
+            XCTAssertEqual(stage, HJTaskStageCancelled);
+            [cancelled fulfill];
+        }];
+        XCTAssertEqualObjects(submitted, @"🔑key");
+        XCTAssertFalse(submitted == key);
+        XCTAssertTrue([self.manager containsTaskWithKey:key]);
+        XCTAssertTrue([self.manager containsTaskWithKey:@"🔑key"]);
+        if (i == 0) [self.manager cancelWithKey:key];
+        else [self.manager cancelTask:task];
+        [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
+        XCTAssertFalse([self.manager containsTaskWithKey:key]);
+        XCTAssertFalse(key.hashed);
+    }
 }
 
 - (void)testResubmitFromCompletion {
@@ -318,7 +591,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             [again fulfill];
         }];
     }];
-    [self waitForExpectations:@[again] timeout:5];
+    [self waitForExpectations:@[again] timeout:HJTestTimeout];
     XCTAssertEqual(task.startCount, 2);
 }
 
@@ -334,21 +607,21 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     task.onStart = ^(HJHookTask *runningTask) {
         runningTask.taskCompletion(@"done", nil);
         [insideStart fulfill];
-        XCTAssertEqual(dispatch_semaphore_wait(returnFromStart, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)), 0);
+        XCTAssertEqual(dispatch_semaphore_wait(returnFromStart, HJTestDeadline()), 0);
         dispatch_semaphore_signal(exitedStart);
     };
     [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
         XCTAssertEqual(stage, HJTaskStageFinished);
         [finished fulfill];
     }];
-    [self waitForExpectations:@[insideStart] timeout:3];
+    [self waitForExpectations:@[insideStart] timeout:HJTestTimeout];
 
     HJTaskManager *otherManager = [HJTaskManager new];
     [otherManager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
         XCTAssertEqual(stage, HJTaskStageRejected);
         [rejected fulfill];
     }];
-    [self waitForExpectations:@[rejected] timeout:3];
+    [self waitForExpectations:@[rejected] timeout:HJTestTimeout];
     XCTAssertEqual(self.manager.taskCount, 1);
 
     HJHookTask *next = [HJHookTask new];
@@ -361,7 +634,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [nextFinished fulfill];
     }];
     dispatch_semaphore_signal(returnFromStart);
-    [self waitForExpectations:@[finished, nextFinished] timeout:3];
+    [self waitForExpectations:@[finished, nextFinished] timeout:HJTestTimeout];
 }
 
 - (void)testSynchronousCompletionKeepsTaskBusyUntilCancelReturns {
@@ -375,24 +648,24 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     task.onCancel = ^(HJHookTask *runningTask) {
         runningTask.taskCompletion(@"discarded", nil);
         [insideCancel fulfill];
-        XCTAssertEqual(dispatch_semaphore_wait(returnFromCancel, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)), 0);
+        XCTAssertEqual(dispatch_semaphore_wait(returnFromCancel, HJTestDeadline()), 0);
     };
     [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
         XCTAssertEqual(stage, HJTaskStageCancelled);
         XCTAssertNil(info);
         [cancelled fulfill];
     }];
-    [self waitForExpectations:@[started] timeout:3];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     [self.manager cancelTask:task];
-    [self waitForExpectations:@[insideCancel] timeout:3];
+    [self waitForExpectations:@[insideCancel] timeout:HJTestTimeout];
 
     [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
         XCTAssertEqual(stage, HJTaskStageRejected);
         [rejected fulfill];
     }];
-    [self waitForExpectations:@[rejected] timeout:3];
+    [self waitForExpectations:@[rejected] timeout:HJTestTimeout];
     dispatch_semaphore_signal(returnFromCancel);
-    [self waitForExpectations:@[cancelled] timeout:3];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
 }
 
 - (void)testCapturedCallbacksFromCancelledRunCannotAffectReuse {
@@ -411,9 +684,9 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(stage, HJTaskStageCancelled);
         [cancelled fulfill];
     }];
-    [self waitForExpectations:@[started] timeout:3];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     [self.manager cancelTask:task];
-    [self waitForExpectations:@[cancelled] timeout:3];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
 
     task.onStart = ^(HJHookTask *runningTask) {
         oldProgress([NSProgress progressWithTotalUnitCount:1]);
@@ -427,7 +700,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqualObjects(info, @"new");
         [finished fulfill];
     }];
-    [self waitForExpectations:@[finished] timeout:3];
+    [self waitForExpectations:@[finished] timeout:HJTestTimeout];
 }
 
 - (void)testCancellationTokenCancelsRunningTask {
@@ -444,11 +717,241 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [cancelled fulfill];
     } cancellationToken:token];
     XCTAssertEqualObjects(key, task.taskKey);
-    [self waitForExpectations:@[started] timeout:3];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     [token cancel];
-    [self waitForExpectations:@[cancelled] timeout:3];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
     XCTAssertEqual(task.cancelCount, 1);
     XCTAssertFalse([self.manager containsTaskWithKey:key]);
+}
+
+/// Cancelling the running member frees a slot while the token is still delivering
+/// cancellation to the rest. Even a task that could finish immediately must not start.
+- (void)testSharedTokenCancellationStartsNoWaitingTask {
+    self.manager.maxConcurrentTaskCount = 1;
+    HJTaskCancellationToken *token = [HJTaskCancellationToken new];
+    XCTestExpectation *started = [self expectationWithDescription:@"first task started"];
+    XCTestExpectation *cancelled = [self expectationWithDescription:@"entire batch cancelled"];
+    const NSUInteger count = 5001;
+    cancelled.expectedFulfillmentCount = count;
+    __block _Atomic int unexpectedStarts = 0;
+    __block _Atomic int unexpectedResults = 0;
+    for (NSUInteger i = 0; i < count; i++) {
+        HJHookTask *task = [HJHookTask new];
+        task.onStart = ^(HJHookTask *running) {
+            if (i == 0) {
+                [started fulfill];
+            } else {
+                unexpectedStarts++;
+                running.taskCompletion(@"unexpected", nil);
+            }
+        };
+        [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+            if (stage != HJTaskStageCancelled || error.code != HJTaskErrorCancelled || info) unexpectedResults++;
+            [cancelled fulfill];
+        } cancellationToken:token];
+    }
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
+    [token cancel];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
+    XCTAssertEqual(unexpectedStarts, 0);
+    XCTAssertEqual(unexpectedResults, 0);
+    XCTAssertEqual(self.manager.taskCount, 0u);
+}
+
+/// Release an unrelated slot after the token has been cancelled but before its
+/// queued operation receives the individual cancellation request.
+- (void)testTokenCancelledDuringSlotConfirmation {
+    HJTaskManager *manager = self.manager;
+    manager.maxConcurrentTaskCount = 1;
+    XCTestExpectation *started = [self expectationWithDescription:@"unrelated task started"];
+    XCTestExpectation *ended = [self expectationWithDescription:@"both tasks ended"];
+    ended.expectedFulfillmentCount = 2;
+    HJHookTask *first = [HJHookTask new];
+    first.onStart = ^(HJHookTask *task) { [started fulfill]; };
+    [manager runTask:first progress:nil completion:^(HJTaskKey k, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageFinished);
+        [ended fulfill];
+    }];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
+
+    HJTaskCancellationToken *token = [HJTaskCancellationToken new];
+    HJHookTask *waiting = [HJHookTask new];
+    waiting.taskKey = @"waiting-for-token-check";
+    waiting.onStart = ^(HJHookTask *task) { XCTFail(@"started with a cancelled token"); };
+    [manager runTask:waiting progress:nil completion:^(HJTaskKey k, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageCancelled);
+        [ended fulfill];
+    } cancellationToken:token];
+
+    dispatch_semaphore_t checked = dispatch_semaphore_create(0);
+    __block BOOL allowed = YES;
+    __block BOOL checkedBeforeRequest = NO;
+    HJTaskCompletionHandler finish = first.taskCompletion;
+    dispatch_block_t restore = HJReplaceMethod(HJTaskOperation.class, @selector(requestCancellation), ^id(IMP original) {
+        return ^BOOL(HJTaskOperation *operation) {
+            if ([operation.name isEqualToString:@"waiting-for-token-check"]) {
+                BOOL (^check)(HJTaskOperation *, qos_class_t *) = operation.shouldStartTask;
+                operation.shouldStartTask = ^BOOL(HJTaskOperation *candidate, qos_class_t *qos) {
+                    allowed = check(candidate, qos);
+                    dispatch_semaphore_signal(checked);
+                    return allowed;
+                };
+                finish(nil, nil);
+                checkedBeforeRequest = dispatch_semaphore_wait(checked, HJTestDeadline()) == 0;
+            }
+            return ((BOOL (*)(id, SEL))original)(operation, @selector(requestCancellation));
+        };
+    });
+    XCTestExpectation *returned = [self expectationWithDescription:@"cancel returned"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [token cancel];
+        [returned fulfill];
+    });
+    [self waitForExpectations:@[returned, ended] timeout:HJTestTimeout];
+    restore();
+    XCTAssertTrue(checkedBeforeRequest);
+    XCTAssertFalse(allowed);
+    XCTAssertEqual(manager.taskCount, 0u);
+}
+
+- (void)testSharedTokenAcrossManagersLeavesUnrelatedTasksRunning {
+    HJTaskCancellationToken *shared = [HJTaskCancellationToken new];
+    HJTaskCancellationToken *other = [HJTaskCancellationToken new];
+    NSArray<HJTaskManager *> *managers = @[self.manager, [HJTaskManager new]];
+    XCTestExpectation *started = [self expectationWithDescription:@"one running per manager"];
+    started.expectedFulfillmentCount = managers.count;
+    XCTestExpectation *ended = [self expectationWithDescription:@"every submission completed"];
+    ended.expectedFulfillmentCount = managers.count * 4;
+    for (HJTaskManager *manager in managers) {
+        manager.maxConcurrentTaskCount = 1;
+        for (NSUInteger i = 0; i < 4; i++) {
+            HJTaskCancellationToken *token = i < 2 ? shared : (i == 2 ? other : nil);
+            HJHookTask *task = [HJHookTask new];
+            task.onStart = ^(HJHookTask *running) {
+                if (i == 0) {
+                    [started fulfill];
+                } else {
+                    XCTAssertGreaterThan(i, 1u);
+                    running.taskCompletion(@"done", nil);
+                }
+            };
+            [manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+                if (i < 2) {
+                    XCTAssertEqual(stage, HJTaskStageCancelled);
+                    XCTAssertEqual(error.code, HJTaskErrorCancelled);
+                } else {
+                    XCTAssertEqual(stage, HJTaskStageFinished);
+                    XCTAssertEqualObjects(info, @"done");
+                }
+                [ended fulfill];
+            } cancellationToken:token];
+        }
+    }
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
+    [shared cancel];
+    [shared cancel];
+    [self waitForExpectations:@[ended] timeout:HJTestTimeout];
+    for (HJTaskManager *manager in managers) XCTAssertEqual(manager.taskCount, 0u);
+}
+
+/// Runs `block` right before the first task of the batch is told that it is cancelled.
+- (void)cancelBatch:(dispatch_block_t)cancel beforeFirstDelivery:(void (^)(NSString *key))block {
+    __block BOOL first = YES;
+    dispatch_block_t restore = HJReplaceMethod(HJTaskOperation.class, @selector(deliverCancellation), ^id(IMP original) {
+        return ^(HJTaskOperation *operation) {
+            if (first) {
+                first = NO;
+                block(operation.name);
+            }
+            ((void (*)(id, SEL))original)(operation, @selector(deliverCancellation));
+        };
+    });
+    cancel();
+    restore();
+    XCTAssertFalse(first);
+}
+
+/// Two tasks run. While the first one is being told, the other calls its completion: too late, the
+/// whole batch is cancelled already.
+- (void)checkBatchIsClaimedBeforeDeliveryWithToken:(HJTaskCancellationToken *)token {
+    HJTaskManager *manager = self.manager;
+    XCTestExpectation *started = [self expectationWithDescription:@"both started"];
+    started.expectedFulfillmentCount = 2;
+    XCTestExpectation *ended = [self expectationWithDescription:@"both ended"];
+    ended.expectedFulfillmentCount = 2;
+    __block _Atomic int cancelCount = 0;
+    NSMutableDictionary<NSString *, HJTaskCompletionHandler> *finish = [NSMutableDictionary dictionary];
+    for (NSString *key in @[@"X", @"Y"]) {
+        HJHookTask *task = [HJHookTask new];
+        task.taskKey = key;
+        task.onStart = ^(HJHookTask *running) {
+            @synchronized (finish) { finish[key] = running.taskCompletion; }
+            [started fulfill];
+        };
+        task.onCancel = ^(HJHookTask *running) { cancelCount++; };
+        [manager runTask:task progress:nil completion:^(HJTaskKey k, HJTaskStage stage, id info, NSError *error) {
+            XCTAssertEqual(stage, HJTaskStageCancelled);
+            [ended fulfill];
+        } cancellationToken:token];
+    }
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
+    [self cancelBatch:^{
+        if (token) [token cancel];
+        else [manager cancelAll];
+    } beforeFirstDelivery:^(NSString *key) {
+        finish[[key isEqualToString:@"X"] ? @"Y" : @"X"](@"late", nil);
+    }];
+    [self waitForExpectations:@[ended] timeout:HJTestTimeout];
+    // A task whose completion was accepted would not be told.
+    XCTAssertEqual(cancelCount, 2);
+    XCTAssertEqual(manager.taskCount, 0u);
+}
+
+- (void)testTokenClaimsRunningTasksBeforeDelivery {
+    [self checkBatchIsClaimedBeforeDeliveryWithToken:[HJTaskCancellationToken new]];
+}
+
+- (void)testCancelAllClaimsRunningTasksBeforeDelivery {
+    [self checkBatchIsClaimedBeforeDeliveryWithToken:nil];
+}
+
+/// B and C have a slot, but are checked for the last time only while cancelAll is delivering.
+- (void)testCancelAllStartsNoTaskWaitingForSlotCheck {
+    HJSlotTestManager *manager = [HJSlotTestManager new];
+    manager.maxConcurrentTaskCount = 2;
+    XCTestExpectation *reserved = [self expectationWithDescription:@"B and C reserved"];
+    reserved.expectedFulfillmentCount = 2;
+    XCTestExpectation *ended = [self expectationWithDescription:@"B and C ended"];
+    ended.expectedFulfillmentCount = 2;
+    dispatch_semaphore_t resume = dispatch_semaphore_create(0);
+    dispatch_semaphore_t started = dispatch_semaphore_create(0);
+    manager.beforeCheck = ^(NSString *key) {
+        [reserved fulfill];
+        XCTAssertEqual(dispatch_semaphore_wait(resume, HJTestDeadline()), 0);
+    };
+    manager.afterWithdrawal = ^(NSString *key) {};
+    for (NSString *key in @[@"B", @"C"]) {
+        HJHookTask *task = [HJHookTask new];
+        task.taskKey = key;
+        task.onStart = ^(HJHookTask *running) {
+            XCTFail(@"%@ started during cancelAll", key);
+            dispatch_semaphore_signal(started);
+            running.taskCompletion(nil, nil);
+        };
+        [manager runTask:task progress:nil completion:^(HJTaskKey k, HJTaskStage stage, id info, NSError *error) {
+            XCTAssertEqual(stage, HJTaskStageCancelled);
+            [ended fulfill];
+        }];
+    }
+    [self waitForExpectations:@[reserved] timeout:HJTestTimeout];
+    [self cancelBatch:^{ [manager cancelAll]; } beforeFirstDelivery:^(NSString *key) {
+        dispatch_semaphore_signal(resume);
+        dispatch_semaphore_signal(resume);
+        // Gives a task that wrongly passes the check the time to start.
+        dispatch_semaphore_wait(started, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5));
+    }];
+    [self waitForExpectations:@[ended] timeout:HJTestTimeout];
+    XCTAssertEqual(manager.taskCount, 0u);
 }
 
 - (void)testCancelledTokenPreventsStart {
@@ -462,7 +965,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(stage, HJTaskStageCancelled);
         [cancelled fulfill];
     } cancellationToken:token];
-    [self waitForExpectations:@[cancelled] timeout:3];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
     XCTAssertEqual(task.startCount, 0);
     XCTAssertEqual(task.cancelCount, 0);
     XCTAssertNil(task.taskCompletion);
@@ -485,7 +988,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqualObjects(info, @"done");
         [finished fulfill];
     }];
-    [self waitForExpectations:@[started] timeout:3];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     HJTaskCancellationToken *token = [HJTaskCancellationToken new];
     [token cancel];
     HJTaskKey returnedKey = [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
@@ -495,10 +998,10 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [cancelled fulfill];
     } cancellationToken:token];
     XCTAssertEqualObjects(returnedKey, key);
-    [self waitForExpectations:@[cancelled] timeout:3];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
     XCTAssertTrue([self.manager containsTaskWithKey:key]);
     finish(@"done", nil);
-    [self waitForExpectations:@[finished] timeout:3];
+    [self waitForExpectations:@[finished] timeout:HJTestTimeout];
 }
 
 - (void)testCancelAfterTaskCompletedDoesNotCallCancelTask {
@@ -517,7 +1020,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertNil(info);
         [cancelled fulfill];
     }];
-    [self waitForExpectations:@[cancelled] timeout:3];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
 }
 
 - (void)testNoProgressAfterCancelRequest {
@@ -536,7 +1039,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [cancelled fulfill];
     }];
     [operation start];
-    [self waitForExpectations:@[cancelled] timeout:3];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
 }
 
 - (void)testOperationStartedTwiceRunsTaskOnce {
@@ -548,7 +1051,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     }];
     [operation start];
     [operation start];
-    [self waitForExpectations:@[finished] timeout:3];
+    [self waitForExpectations:@[finished] timeout:HJTestTimeout];
     [operation start];  // finished: does nothing
     XCTAssertTrue(operation.isFinished);
     XCTAssertFalse(operation.isExecuting);
@@ -592,7 +1095,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             [done fulfill];
         }];
     }
-    [self waitForExpectations:expectations timeout:10];
+    [self waitForExpectations:expectations timeout:HJTestTimeout];
     XCTAssertEqual(maxRunning, 2);
 }
 
@@ -610,7 +1113,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         }];
     }
     [self.manager cancelAll];
-    [self waitForExpectations:expectations timeout:5];
+    [self waitForExpectations:expectations timeout:HJTestTimeout];
 }
 
 - (void)testReleasingManagerCancelsTasks {
@@ -625,9 +1128,9 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             XCTAssertEqual(stage, HJTaskStageCancelled);
             [done fulfill];
         }];
-        [self waitForExpectations:@[started] timeout:5];
+        [self waitForExpectations:@[started] timeout:HJTestTimeout];
     }
-    [self waitForExpectations:@[done] timeout:5];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
 }
 
 - (void)testCallbackQueue {
@@ -643,7 +1146,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertTrue(dispatch_get_specific(kKey) == kKey);
         [done fulfill];
     }];
-    [self waitForExpectations:@[done] timeout:5];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     self.manager.callbackQueue = nil;
     XCTAssertEqual(self.manager.callbackQueue, dispatch_get_main_queue());
 }
@@ -655,7 +1158,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
         [done fulfill];
     }];
-    [self waitForExpectations:@[done] timeout:5];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTAssertEqual(task.startQoS, QOS_CLASS_USER_INITIATED);
 }
 
@@ -674,12 +1177,12 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     [manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
         [done fulfill];
     }];
-    [self waitForExpectations:@[started] timeout:5];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         callerQoS = qos_class_self();
         [manager cancelTask:task];
     });
-    [self waitForExpectations:@[done] timeout:5];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTAssertEqual(callerQoS, QOS_CLASS_USER_INTERACTIVE);
     XCTAssertEqual(startQoS, QOS_CLASS_UTILITY);
     XCTAssertEqual(cancelQoS, QOS_CLASS_UTILITY);
@@ -698,7 +1201,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [done fulfill];
     }];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [operation start]; });
-    [self waitForExpectations:@[done] timeout:5];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTAssertEqual(completionQoS, QOS_CLASS_UTILITY);
 }
 
@@ -734,9 +1237,9 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(stage, HJTaskStageFinished);
         [done fulfill];
     }];
-    [self waitForExpectations:@[reported] timeout:5];
+    [self waitForExpectations:@[reported] timeout:HJTestTimeout];
     dispatch_resume(queue);
-    [self waitForExpectations:@[done] timeout:5];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTAssertEqual(delivered.count, 1u);
     XCTAssertEqual(delivered.firstObject, last);
 }
@@ -763,7 +1266,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     weakOperation = operation;
     task.onStart = ^(HJHookTask *runningTask) { runningTask.taskCompletion(nil, nil); };
     [operation start];
-    [self waitForExpectations:@[done, released] timeout:5];
+    [self waitForExpectations:@[done, released] timeout:HJTestTimeout];
 }
 
 - (void)testSettingSameCallbackQueueKeepsCallbacksSerial {
@@ -780,10 +1283,10 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     first.onStart = ^(HJHookTask *runningTask) { runningTask.taskCompletion(nil, nil); };
     [self.manager runTask:first progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
         [insideFirst fulfill];
-        dispatch_semaphore_wait(leaveFirst, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+        dispatch_semaphore_wait(leaveFirst, HJTestDeadline());
         [firstDone fulfill];
     }];
-    [self waitForExpectations:@[insideFirst] timeout:5];
+    [self waitForExpectations:@[insideFirst] timeout:HJTestTimeout];
 
     self.manager.callbackQueue = queue;
     HJHookTask *second = [HJHookTask new];
@@ -795,10 +1298,10 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [overlap fulfill];
         [secondDone fulfill];
     }];
-    [self waitForExpectations:@[secondEnded] timeout:5];
+    [self waitForExpectations:@[secondEnded] timeout:HJTestTimeout];
     [self waitForExpectations:@[overlap] timeout:0.3];
     dispatch_semaphore_signal(leaveFirst);
-    [self waitForExpectations:@[firstDone, secondDone] timeout:5 enforceOrder:YES];
+    [self waitForExpectations:@[firstDone, secondDone] timeout:HJTestTimeout enforceOrder:YES];
 
     self.manager.callbackQueue = nil;
     self.manager.callbackQueue = nil;
@@ -826,7 +1329,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         task.onStart = ^(HJHookTask *runningTask) { [started fulfill]; };
         task.onCancel = ^(HJHookTask *runningTask) {
             [insideCancel fulfill];
-            dispatch_semaphore_wait(leaveCancel, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+            dispatch_semaphore_wait(leaveCancel, HJTestDeadline());
         };
         [manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
             XCTAssertEqual(stage, HJTaskStageCancelled);
@@ -834,16 +1337,16 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             XCTAssertFalse([manager containsTaskWithKey:way], @"%@", way);
             [done fulfill];
         } cancellationToken:token];
-        [self waitForExpectations:@[started] timeout:5];
+        [self waitForExpectations:@[started] timeout:HJTestTimeout];
         ways[way](task);
-        [self waitForExpectations:@[insideCancel] timeout:5];
+        [self waitForExpectations:@[insideCancel] timeout:HJTestTimeout];
         XCTAssertEqual(manager.taskCount, 1u, @"%@", way);
         XCTAssertTrue([manager containsTaskWithKey:way], @"%@", way);
         // Cancelling again, in any way, does nothing.
         for (NSString *again in ways) ways[again](task);
         XCTAssertEqual(manager.taskCount, 1u, @"%@", way);
         dispatch_semaphore_signal(leaveCancel);
-        [self waitForExpectations:@[done] timeout:5];
+        [self waitForExpectations:@[done] timeout:HJTestTimeout];
     }
 }
 
@@ -860,27 +1363,27 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     older.onStart = ^(HJHookTask *runningTask) { [olderStarted fulfill]; };
     older.onCancel = ^(HJHookTask *runningTask) {
         [insideCancel fulfill];
-        dispatch_semaphore_wait(leaveCancel, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+        dispatch_semaphore_wait(leaveCancel, HJTestDeadline());
     };
     [self.manager runTask:older progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
         XCTAssertEqual(stage, HJTaskStageCancelled);
         [olderDone fulfill];
     }];
-    [self waitForExpectations:@[olderStarted] timeout:5];
+    [self waitForExpectations:@[olderStarted] timeout:HJTestTimeout];
     // Cancelled by key first: it still holds the key when the newer task takes it.
     [self.manager cancelWithKey:@"same"];
-    [self waitForExpectations:@[insideCancel] timeout:5];
+    [self waitForExpectations:@[insideCancel] timeout:HJTestTimeout];
     [self.manager runTask:newer progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
         XCTAssertEqual(stage, HJTaskStageCancelled);
         [newerDone fulfill];
     }];
     XCTAssertEqual(self.manager.taskCount, 1u);
     dispatch_semaphore_signal(leaveCancel);
-    [self waitForExpectations:@[olderDone] timeout:5];
+    [self waitForExpectations:@[olderDone] timeout:HJTestTimeout];
     XCTAssertEqual(self.manager.taskCount, 1u);
     XCTAssertTrue([self.manager containsTaskWithKey:@"same"]);
     [self.manager cancelWithKey:@"same"];
-    [self waitForExpectations:@[newerDone] timeout:5];
+    [self waitForExpectations:@[newerDone] timeout:HJTestTimeout];
     XCTAssertEqual(self.manager.taskCount, 0u);
 }
 
@@ -904,7 +1407,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(stage, HJTaskStageFinished);
         [finished fulfill];
     }];
-    [self waitForExpectations:@[started] timeout:3];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     for (NSUInteger i = 0; i < count; i++) {
         @autoreleasepool {
             HJHookTask *queued = [self taskWithDealloc:^{ [released fulfill]; }];
@@ -915,10 +1418,10 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             [self.manager cancelTask:queued];
         }
     }
-    [self waitForExpectations:@[cancelled, released] timeout:3];
+    [self waitForExpectations:@[cancelled, released] timeout:HJTestTimeout];
     XCTAssertEqual(self.manager.taskCount, 1u);
     finish(nil, nil);
-    [self waitForExpectations:@[finished] timeout:3];
+    [self waitForExpectations:@[finished] timeout:HJTestTimeout];
 }
 
 /// Number of operations in the queue under the manager (a private ivar).
@@ -940,7 +1443,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [started fulfill];
     };
     [self.manager runTask:running progress:nil completion:nil];
-    [self waitForExpectations:@[started] timeout:3];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     NSHashTable<HJTaskKey> *keys = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
     for (NSUInteger i = 0; i < count; i++) {
         @autoreleasepool {
@@ -955,7 +1458,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     XCTAssertEqual(self.manager.taskCount, 1u);
     // At most the running task: whether the queue holds it is up to the manager.
     XCTAssertLessThanOrEqual(self.operationCount, 1u);
-    [self waitForExpectations:@[cancelled] timeout:5];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
     @autoreleasepool {
         // The last callback block is released right after it has returned to the main queue.
         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
@@ -976,7 +1479,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     }];
     [self waitForExpectations:@[early] timeout:0.1];
     finish(nil, nil);
-    [self waitForExpectations:@[nextDone] timeout:3];
+    [self waitForExpectations:@[nextDone] timeout:HJTestTimeout];
 }
 
 /// The slots freed by cancelAll do not start tasks that it is about to cancel.
@@ -998,9 +1501,9 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             [cancelled fulfill];
         }];
     }
-    [self waitForExpectations:@[started] timeout:3];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     [self.manager cancelAll];
-    [self waitForExpectations:@[cancelled] timeout:5];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
     XCTAssertEqual(startedCount, 1);
     XCTAssertEqual(self.manager.taskCount, 0u);
 }
@@ -1023,13 +1526,13 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [tasks addObject:task];
         [self.manager runTask:task progress:nil completion:nil];
     }
-    [self waitForExpectations:@[started[0]] timeout:3];
+    [self waitForExpectations:@[started[0]] timeout:HJTestTimeout];
     [self pause];
     XCTAssertEqual(startedCount, 1);
 
     self.manager.maxConcurrentTaskCount = 3;
     XCTAssertEqual(self.manager.maxConcurrentTaskCount, 3);
-    [self waitForExpectations:@[started[1], started[2]] timeout:3];
+    [self waitForExpectations:@[started[1], started[2]] timeout:HJTestTimeout];
     [self pause];
     XCTAssertEqual(startedCount, 3);
 
@@ -1039,13 +1542,13 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     [self pause];
     XCTAssertEqual(startedCount, 3, @"one task still runs: the lower limit is used up");
     tasks[2].taskCompletion(nil, nil);
-    [self waitForExpectations:@[started[3]] timeout:3];
+    [self waitForExpectations:@[started[3]] timeout:HJTestTimeout];
     [self pause];
     XCTAssertEqual(startedCount, 4);
 
     self.manager.maxConcurrentTaskCount = -1;
     XCTAssertEqual(self.manager.maxConcurrentTaskCount, 0);
-    [self waitForExpectations:[started subarrayWithRange:NSMakeRange(4, count - 4)] timeout:3];
+    [self waitForExpectations:[started subarrayWithRange:NSMakeRange(4, count - 4)] timeout:HJTestTimeout];
 }
 
 /// Lets anything that should not happen show up.
@@ -1078,7 +1581,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             if (i % 500 == 0) [manager cancelAll];
         });
     }
-    [self waitForExpectations:@[completed] timeout:30];
+    [self waitForExpectations:@[completed] timeout:HJStressTimeout];
     XCTAssertEqual(overLimit, 0);
     XCTAssertEqual(manager.taskCount, 0u);
     [self pause];
@@ -1106,7 +1609,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertNil(info);
         [olderDone fulfill];
     }];
-    [self waitForExpectations:@[olderStarted] timeout:3];
+    [self waitForExpectations:@[olderStarted] timeout:HJTestTimeout];
 
     dispatch_semaphore_t resume = dispatch_semaphore_create(0);
     __block _Atomic BOOL pauseNext = YES;
@@ -1114,7 +1617,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         return ^(HJTaskOperation *operation) {
             if (atomic_exchange(&pauseNext, NO)) {
                 [paused fulfill];
-                dispatch_semaphore_wait(resume, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+                dispatch_semaphore_wait(resume, HJTestDeadline());
             }
             ((void (*)(id, SEL))original)(operation, @selector(deliverCancellation));
         };
@@ -1135,14 +1638,14 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         if (withMiddleTask) [manager runTask:middle progress:nil completion:nil];
         else [manager runTask:newest progress:nil completion:newestCompletion];
     });
-    [self waitForExpectations:@[paused] timeout:3];
+    [self waitForExpectations:@[paused] timeout:HJTestTimeout];
     if (withMiddleTask) [manager runTask:newest progress:nil completion:newestCompletion];
     else manager.maxConcurrentTaskCount = 8;  // starts the waiting tasks from this thread
-    [self waitForExpectations:@[newestStarted] timeout:3];
+    [self waitForExpectations:@[newestStarted] timeout:HJTestTimeout];
     finishOlder(@"stale", nil);
     [self pause];
     dispatch_semaphore_signal(resume);
-    [self waitForExpectations:@[olderDone, newestDone] timeout:3];
+    [self waitForExpectations:@[olderDone, newestDone] timeout:HJTestTimeout];
     restore();
     XCTAssertEqual(manager.taskCount, 0u);
 }
@@ -1182,7 +1685,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             [done fulfill];
         }];
     }
-    [self waitForExpectations:@[firstStarted] timeout:3];
+    [self waitForExpectations:@[firstStarted] timeout:HJTestTimeout];
     raiseLimit();
     XCTAssertEqual(manager.maxConcurrentTaskCount, count);
     manager.maxConcurrentTaskCount = 1;
@@ -1190,7 +1693,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     [self pause];
     XCTAssertEqual(startedCount, 1, @"started although the only slot is taken");
     finishFirst(nil, nil);
-    [self waitForExpectations:@[done] timeout:3];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
 }
 
 /// The thread that raised the limit stops before the queue under the manager gets anything.
@@ -1207,14 +1710,14 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
                 return ^(NSOperationQueue *queue, id operation) {
                     if (atomic_exchange(&pauseNext, NO)) {
                         [paused fulfill];
-                        dispatch_semaphore_wait(resume, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+                        dispatch_semaphore_wait(resume, HJTestDeadline());
                     }
                     ((void (*)(id, SEL, id))original)(queue, selector, operation);
                 };
             })];
         }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ manager.maxConcurrentTaskCount = 5; });
-        [self waitForExpectations:@[paused] timeout:3];
+        [self waitForExpectations:@[paused] timeout:HJTestTimeout];
     } resume:^{ dispatch_semaphore_signal(resume); }];
     for (dispatch_block_t restore in restores) restore();
 }
@@ -1255,7 +1758,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [started fulfill];
     };
     [manager runTask:running progress:nil completion:nil];
-    [self waitForExpectations:@[started] timeout:3];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
 
     dispatch_semaphore_t resume = dispatch_semaphore_create(0);
     XCTestExpectation *paused = [self expectationWithDescription:@"paused"];
@@ -1263,16 +1766,16 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     dispatch_block_t restore = HJReplaceMethod(HJTaskOperation.class, @selector(start), ^id(IMP original) {
         return ^(HJTaskOperation *operation) {
             [paused fulfill];
-            dispatch_semaphore_wait(resume, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+            dispatch_semaphore_wait(resume, HJTestDeadline());
             ((void (*)(id, SEL))original)(operation, @selector(start));
         };
     });
     submit();
-    [self waitForExpectations:@[paused] timeout:3];
+    [self waitForExpectations:@[paused] timeout:HJTestTimeout];
     restore();
     manager.maxConcurrentTaskCount = 1;
     for (NSInteger i = 1; i < limit; i++) dispatch_semaphore_signal(resume);
-    for (int i = 0; i < 300 && [self countOf:@"running"] > 1; i++) usleep(10000);
+    for (int i = 0; i < 3000 && [self countOf:@"running"] > 1; i++) usleep(10000);
     XCTAssertEqual([self countOf:@"running"], 1u);
     return ^{ finish(nil, nil); };
 }
@@ -1306,7 +1809,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     [self pause];
     @synchronized (order) { XCTAssertEqual(order.count, 0u, @"started although the only slot is taken"); }
     finish();
-    [self waitForExpectations:@[done] timeout:3];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTAssertEqualObjects(order, expected);
 }
 
@@ -1338,7 +1841,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             [done fulfill];
         }];
     }
-    [self waitForExpectations:@[paused] timeout:3];
+    [self waitForExpectations:@[paused] timeout:HJTestTimeout];
     restore();
     manager.maxConcurrentTaskCount = 1;
     // The last one is asked first.
@@ -1347,8 +1850,95 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [operation start];
         usleep(20000);
     }
-    [self waitForExpectations:@[done] timeout:3];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTAssertEqualObjects(order, (@[@"0", @"1", @"2", @"3"]));
+}
+
+/// A ends after B has returned to the waiting queue but before C checks its reservation. The limit is
+/// lowered to `limit`: with more than 1, other tasks keep the rest of the slots until B and C are done.
+- (void)checkPartialWithdrawalWithLimit:(NSInteger)limit cancellingFirst:(BOOL)cancel {
+    HJSlotTestManager *manager = [HJSlotTestManager new];
+    manager.maxConcurrentTaskCount = limit + 2;
+    XCTestExpectation *ready = [self expectationWithDescription:@"A and others started, B and C reserved"];
+    ready.expectedFulfillmentCount = limit + 2;
+    XCTestExpectation *withdrawn = [self expectationWithDescription:@"B waiting again"];
+    XCTestExpectation *ended = [self expectationWithDescription:@"A released its slot"];
+    XCTestExpectation *done = [self expectationWithDescription:@"B and C finished"];
+    done.expectedFulfillmentCount = 2;
+    XCTestExpectation *allEnded = [self expectationWithDescription:@"all completions"];
+    allEnded.expectedFulfillmentCount = limit + 2;
+    dispatch_semaphore_t resumeB = dispatch_semaphore_create(0);
+    dispatch_semaphore_t resumeC = dispatch_semaphore_create(0);
+    manager.beforeCheck = ^(NSString *key) {
+        [ready fulfill];
+        dispatch_semaphore_t gate = [key isEqualToString:@"B"] ? resumeB : resumeC;
+        XCTAssertEqual(dispatch_semaphore_wait(gate, HJTestDeadline()), 0);
+    };
+    manager.afterWithdrawal = ^(NSString *key) {
+        if ([key isEqualToString:@"B"]) [withdrawn fulfill];
+    };
+    NSMutableArray *order = [NSMutableArray array];
+    __block HJTaskCompletionHandler finishA;
+    __block _Atomic NSInteger runningCount = 0;
+    for (NSInteger i = 1; i < limit; i++) {
+        HJHookTask *other = [HJHookTask new];
+        other.onStart = ^(HJHookTask *running) {
+            XCTAssertLessThanOrEqual(++runningCount, limit);
+            [ready fulfill];
+        };
+        [manager runTask:other progress:nil completion:^(HJTaskKey k, HJTaskStage stage, id info, NSError *error) {
+            XCTAssertEqual(stage, HJTaskStageCancelled);
+            [allEnded fulfill];
+        }];
+    }
+    for (NSString *key in @[@"A", @"B", @"C"]) {
+        HJHookTask *task = [HJHookTask new];
+        task.taskKey = key;
+        task.onStart = ^(HJHookTask *running) {
+            XCTAssertLessThanOrEqual(++runningCount, limit);
+            @synchronized (order) { [order addObject:key]; }
+            if ([key isEqualToString:@"A"]) {
+                finishA = running.taskCompletion;
+                [ready fulfill];
+            } else {
+                runningCount--;
+                running.taskCompletion(nil, nil);
+            }
+        };
+        [manager runTask:task progress:nil completion:^(HJTaskKey k, HJTaskStage stage, id info, NSError *error) {
+            BOOL first = [k isEqualToString:@"A"];
+            XCTAssertEqual(stage, first && cancel ? HJTaskStageCancelled : HJTaskStageFinished);
+            [(first ? ended : done) fulfill];
+            [allEnded fulfill];
+        }];
+    }
+    [self waitForExpectations:@[ready] timeout:HJTestTimeout];
+    manager.maxConcurrentTaskCount = limit;
+    dispatch_semaphore_signal(resumeB);
+    [self waitForExpectations:@[withdrawn] timeout:HJTestTimeout];
+    runningCount--;  // A
+    if (cancel) [manager cancelWithKey:@"A"];
+    else if (finishA) finishA(nil, nil);
+    [self waitForExpectations:@[ended] timeout:HJTestTimeout];
+    dispatch_semaphore_signal(resumeC);
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
+    XCTAssertEqualObjects(order, (@[@"A", @"B", @"C"]));
+    [manager cancelAll];
+    [self waitForExpectations:@[allEnded] timeout:HJTestTimeout];
+    XCTAssertEqual(manager.taskCount, 0u);
+}
+
+- (void)testPartialWithdrawalWhenFirstTaskFinishes {
+    [self checkPartialWithdrawalWithLimit:1 cancellingFirst:NO];
+}
+
+- (void)testPartialWithdrawalWhenFirstTaskIsCancelled {
+    [self checkPartialWithdrawalWithLimit:1 cancellingFirst:YES];
+}
+
+- (void)testPartialWithdrawalWithLimitAboveOne {
+    [self checkPartialWithdrawalWithLimit:2 cancellingFirst:NO];
+    [self checkPartialWithdrawalWithLimit:3 cancellingFirst:YES];
 }
 
 - (void)testWithdrawnTaskStartsWhenLimitIsRaised {
@@ -1363,7 +1953,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     }];
     XCTAssertEqual(task.startCount, 0);
     manager.maxConcurrentTaskCount = 2;
-    [self waitForExpectations:@[done] timeout:3];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTAssertEqual(task.startCount, 1);
     finish();
 }
@@ -1387,7 +1977,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             } cancellationToken:token];
         }];
         cancel(manager, task, token);
-        [self waitForExpectations:@[done] timeout:3];
+        [self waitForExpectations:@[done] timeout:HJTestTimeout];
         XCTAssertEqual(task.startCount, 0);
         XCTAssertEqual(task.cancelCount, 0, @"never started");
     }
@@ -1427,7 +2017,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             [newerDone fulfill];
         }];
     }];
-    [self waitForExpectations:@[newerDone] timeout:3];
+    [self waitForExpectations:@[newerDone] timeout:HJTestTimeout];
 }
 
 - (void)testReleasingManagerCancelsWithdrawnTask {
@@ -1443,7 +2033,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         }];
         self.manager = nil;
     }
-    [self waitForExpectations:@[done] timeout:3];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTAssertNil(weakManager);
     XCTAssertEqual(task.startCount, 0);
 }
@@ -1471,11 +2061,11 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         }];
     }];
     finish();
-    for (int i = 0; i < 300 && [self countOf:@"running"] > 0; i++) usleep(10000);
+    for (int i = 0; i < 3000 && [self countOf:@"running"] > 0; i++) usleep(10000);
     [manager cancelTask:later];
-    [self waitForExpectations:@[laterDone] timeout:3];
+    [self waitForExpectations:@[laterDone] timeout:HJTestTimeout];
     queue.suspended = NO;
-    [self waitForExpectations:@[withdrawnDone] timeout:3];
+    [self waitForExpectations:@[withdrawnDone] timeout:HJTestTimeout];
     XCTAssertEqual(manager.taskCount, 0u);
 }
 
@@ -1502,9 +2092,9 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     manager.qualityOfService = NSQualityOfServiceUserInitiated;
     [manager runTask:later progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) { [laterDone fulfill]; }];
     finish();
-    [self waitForExpectations:@[started] timeout:3];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     [manager cancelTask:withdrawn];
-    [self waitForExpectations:@[cancelled, laterDone] timeout:3];
+    [self waitForExpectations:@[cancelled, laterDone] timeout:HJTestTimeout];
     XCTAssertEqual(laterStart, QOS_CLASS_USER_INITIATED);
     XCTAssertEqual(withdrawnStart, QOS_CLASS_USER_INITIATED);
     XCTAssertEqual(withdrawnCancel, QOS_CLASS_USER_INITIATED);
@@ -1523,7 +2113,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     }];
     manager.qualityOfService = NSQualityOfServiceUtility;
     finish();
-    [self waitForExpectations:@[done] timeout:3];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTAssertEqual(withdrawnStart, QOS_CLASS_UTILITY);
 }
 
@@ -1548,7 +2138,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         return ^BOOL(id owner, id operation, qos_class_t *qos) {
             if (atomic_exchange(&pauseNext, NO)) {
                 [paused fulfill];
-                dispatch_semaphore_wait(resume, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+                dispatch_semaphore_wait(resume, HJTestDeadline());
             }
             return ((BOOL (*)(id, SEL, id, qos_class_t *))original)(owner, check, operation, qos);
         };
@@ -1560,7 +2150,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(stage, HJTaskStageCancelled);
         [done fulfill];
     }];
-    [self waitForExpectations:@[paused] timeout:3];
+    [self waitForExpectations:@[paused] timeout:HJTestTimeout];
     restore();
     manager.qualityOfService = to;
     HJHookTask *later = [HJHookTask new];
@@ -1568,9 +2158,9 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     [manager runTask:later progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) { [laterDone fulfill]; }];
     if (cancel) [manager cancelTask:task];
     dispatch_semaphore_signal(resume);
-    [self waitForExpectations:@[started] timeout:cancel ? 0.3 : 3];
+    [self waitForExpectations:@[started] timeout:cancel ? 0.3 : HJTestTimeout];
     if (!cancel) [manager cancelTask:task];
-    [self waitForExpectations:@[done, laterDone] timeout:3];
+    [self waitForExpectations:@[done, laterDone] timeout:HJTestTimeout];
     XCTAssertEqual(laterQoS, expected);
     if (cancel) {
         XCTAssertEqual(startCount, 0);
@@ -1604,7 +2194,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         return ^(NSOperationQueue *operationQueue, NSQualityOfService value) {
             if (operationQueue == queue && atomic_exchange(&pauseNext, NO)) {
                 [paused fulfill];
-                dispatch_semaphore_wait(resume, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+                dispatch_semaphore_wait(resume, HJTestDeadline());
             }
             ((void (*)(id, SEL, NSQualityOfService))original)(operationQueue, setter, value);
         };
@@ -1613,14 +2203,14 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         manager.qualityOfService = NSQualityOfServiceUserInitiated;
         [firstDone fulfill];
     });
-    [self waitForExpectations:@[paused] timeout:3];
+    [self waitForExpectations:@[paused] timeout:HJTestTimeout];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         manager.qualityOfService = NSQualityOfServiceUtility;
         [secondDone fulfill];
     });
     [self pause];  // the second setter has run, or waits for the first one
     dispatch_semaphore_signal(resume);
-    [self waitForExpectations:@[firstDone, secondDone] timeout:3];
+    [self waitForExpectations:@[firstDone, secondDone] timeout:HJTestTimeout];
     restore();
 
     NSQualityOfService value = manager.qualityOfService;
@@ -1637,7 +2227,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     [manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
         [done fulfill];
     }];
-    [self waitForExpectations:@[done] timeout:5];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTAssertEqual(startQoS, value == NSQualityOfServiceUtility ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED);
 }
 
@@ -1673,7 +2263,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         }];
     }
     queue.suspended = NO;
-    [self waitForExpectations:@[done] timeout:10];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
 }
 
 /// Submissions, replacements, cancels and limit changes at once: no task is forgotten.
@@ -1696,7 +2286,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             if (i % 700 == 0) [manager cancelAll];
         });
     }
-    [self waitForExpectations:@[completed] timeout:30];
+    [self waitForExpectations:@[completed] timeout:HJStressTimeout];
     XCTAssertEqual(manager.taskCount, 0u);
     [self pause];
     XCTAssertEqual([self countOf:@"waiting"], 0u);
@@ -1720,9 +2310,9 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             [done fulfill];
         }];
     }
-    [self waitForExpectations:@[released] timeout:3];
+    [self waitForExpectations:@[released] timeout:HJTestTimeout];
     dispatch_resume(queue);
-    [self waitForExpectations:@[done] timeout:3];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
 }
 
 /// No lock is held when a task is released, also while other threads look for tasks.
@@ -1749,8 +2339,8 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             if (i % 2) [manager cancelTask:task];
         }
     }
-    [self waitForExpectations:@[released] timeout:10];
-    XCTAssertEqual(dispatch_group_wait(lookups, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)), 0);
+    [self waitForExpectations:@[released] timeout:HJTestTimeout];
+    XCTAssertEqual(dispatch_group_wait(lookups, HJTestDeadline()), 0);
 }
 
 /// A task that calls onDealloc when it is released.
@@ -1783,9 +2373,9 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqualObjects(info, @"done");
         [otherDone fulfill];
     }];
-    [self waitForExpectations:@[started] timeout:5];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     [self.manager cancelTask:target];
-    [self waitForExpectations:@[targetDone, otherDone] timeout:5 enforceOrder:YES];
+    [self waitForExpectations:@[targetDone, otherDone] timeout:HJTestTimeout enforceOrder:YES];
     XCTAssertEqual(target.cancelCount, 1);
     XCTAssertEqual(other.cancelCount, 0);
 }
@@ -1802,7 +2392,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     }];
     task.taskKey = @"after";
     [self.manager cancelTask:task];
-    [self waitForExpectations:@[done] timeout:5];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
 }
 
 - (void)testCancelTaskIgnoresReplacedTask {
@@ -1823,7 +2413,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [newerDone fulfill];
     }];
     [self.manager cancelTask:older];  // already replaced: must not touch the newer task
-    [self waitForExpectations:@[olderDone, newerDone] timeout:5 enforceOrder:YES];
+    [self waitForExpectations:@[olderDone, newerDone] timeout:HJTestTimeout enforceOrder:YES];
 }
 
 - (void)testSameTaskSubmittedConcurrentlyRunsOnce {
@@ -1835,7 +2425,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         // The task can only end after both submissions, however slowly the threads run.
         dispatch_group_t submissions = dispatch_group_create();
         task.onStart = ^(HJTestTask *startedTask) {
-            dispatch_group_wait(submissions, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+            dispatch_group_wait(submissions, HJTestDeadline());
         };
         __block NSInteger finished = 0, rejected = 0;
         NSObject *lock = [NSObject new];
@@ -1858,7 +2448,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             });
         }
         dispatch_group_leave(submissions);
-        [self waitForExpectations:@[both] timeout:15];
+        [self waitForExpectations:@[both] timeout:HJTestTimeout];
         XCTAssertEqual(finished, 1, @"round %d", round);
         XCTAssertEqual(rejected, 1, @"round %d", round);
         XCTAssertEqual(task.startCount, 1, @"round %d", round);
@@ -1885,9 +2475,9 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
                 [done fulfill];
             }];
         }
-        [self waitForExpectations:@[started] timeout:5];
+        [self waitForExpectations:@[started] timeout:HJTestTimeout];
     }
-    [self waitForExpectations:expectations timeout:5];
+    [self waitForExpectations:expectations timeout:HJTestTimeout];
     XCTAssertEqual(tasks[1].startCount, 0, @"queued tasks never start");
     XCTAssertEqual(tasks[2].startCount, 0);
     for (HJTestTask *task in tasks) XCTAssertNil(task.taskCompletion, @"every task is free again");
@@ -1915,11 +2505,11 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             completed = YES;
             [done fulfill];
         }];
-        [self waitForExpectations:@[done] timeout:5];
+        [self waitForExpectations:@[done] timeout:HJTestTimeout];
         // let any late delivery show up
         XCTestExpectation *wait = [self expectationWithDescription:@"wait"];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [wait fulfill]; });
-        [self waitForExpectations:@[wait] timeout:2];
+        [self waitForExpectations:@[wait] timeout:HJTestTimeout];
     }
 }
 
@@ -1936,10 +2526,10 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(stage, HJTaskStageCancelled);
         [cancelled fulfill];
     }];
-    [self waitForExpectations:@[started] timeout:5];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     NSDate *begin = [NSDate date];
     [self.manager cancelWithKey:key];
-    [self waitForExpectations:@[cancelled] timeout:2];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
     XCTAssertLessThan([[NSDate date] timeIntervalSinceDate:begin], 1.0, @"not held back by the running task");
     XCTAssertNil(queued.taskCompletion, @"the cancelled task is free again");
     XCTAssertEqual(queued.startCount, 0);
@@ -1957,14 +2547,14 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     }];
     XCTAssertEqual(self.manager.taskCount, 1u);
     XCTAssertTrue([self.manager containsTaskWithKey:@"count-me"]);
-    [self waitForExpectations:@[done] timeout:5];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
     XCTAssertEqual(self.manager.taskCount, 0u);
     XCTAssertFalse([self.manager containsTaskWithKey:@"count-me"]);
 }
 
 @end
 
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || TARGET_OS_TV
 
 #pragma mark - Background task
 
@@ -2043,7 +2633,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     };
     [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
         // The next task gets the slot while this completion still runs.
-        XCTAssertEqual(dispatch_semaphore_wait(next, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)), 0);
+        XCTAssertEqual(dispatch_semaphore_wait(next, HJTestDeadline()), 0);
         XCTAssertEqual(stage, HJTaskStageFinished);
         XCTAssertEqual(app.endCount, 0, @"ended before completion returned");
         [completed fulfill];
@@ -2055,7 +2645,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         runningTask.taskCompletion(nil, nil);
     };
     [self.manager runTask:nextTask progress:nil completion:nil];
-    [self waitForExpectations:@[nextStarted, completed, ended] timeout:5 enforceOrder:YES];
+    [self waitForExpectations:@[nextStarted, completed, ended] timeout:HJTestTimeout enforceOrder:YES];
     XCTAssertEqual(app.beginCount, 1);
 }
 
@@ -2064,7 +2654,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     HJHookTask *task = [self backgroundTask];
     task.onStart = ^(HJHookTask *runningTask) { runningTask.taskCompletion(nil, nil); };
     [self.manager runTask:task progress:nil completion:nil];
-    [self waitForExpectations:@[ended] timeout:3];
+    [self waitForExpectations:@[ended] timeout:HJTestTimeout];
 }
 
 - (void)testExpirationEndsImmediatelyAndOnce {
@@ -2078,10 +2668,10 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(stage, HJTaskStageCancelled);
         [cancelled fulfill];
     }];
-    [self waitForExpectations:@[started] timeout:3];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     app.expirationHandler();
     XCTAssertEqual(app.endCount, 1, @"must end before the expiration handler returns");
-    [self waitForExpectations:@[ended, cancelled] timeout:3];
+    [self waitForExpectations:@[ended, cancelled] timeout:HJTestTimeout];
     XCTAssertEqual(app.endCount, 1);
 }
 
@@ -2114,7 +2704,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         XCTAssertEqual(stage, HJTaskStageFinished);
         [nextDone fulfill];
     }];
-    [self waitForExpectations:@[ended, cancelled, nextDone] timeout:5];
+    [self waitForExpectations:@[ended, cancelled, nextDone] timeout:HJTestTimeout];
     XCTAssertEqual(app.beginCount, 1);
     XCTAssertEqual(app.endCount, 1);
 }
@@ -2150,7 +2740,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
             XCTAssertEqual(stage, HJTaskStageCancelled);
             [cancelled fulfill];
         }];
-        [self waitForExpectations:@[ended, cancelled] timeout:5];
+        [self waitForExpectations:@[ended, cancelled] timeout:HJTestTimeout];
         XCTAssertEqual(app.endCount, round);
     }
 }
@@ -2176,7 +2766,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     [self.manager runTask:task progress:nil completion:completion];
 
     // Keep the main queue blocked until the worker has queued cleanup after normal completion.
-    long waitResult = dispatch_semaphore_wait(cleanupRequested, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    long waitResult = dispatch_semaphore_wait(cleanupRequested, HJTestDeadline());
     restore();
     XCTAssertEqual(waitResult, 0, @"normal completion did not request background cleanup");
     if (waitResult != 0) return;
@@ -2190,7 +2780,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
 
     XCTestExpectation *cleanupDrained = [self expectationWithDescription:@"queued cleanup ran"];
     dispatch_async(dispatch_get_main_queue(), ^{ [cleanupDrained fulfill]; });
-    [self waitForExpectations:@[cleanupDrained] timeout:3];
+    [self waitForExpectations:@[cleanupDrained] timeout:HJTestTimeout];
     XCTAssertEqual(app.endCount, 1);
 }
 
@@ -2214,12 +2804,12 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
         [cancelled fulfill];
     }];
-    [self waitForExpectations:@[started] timeout:3];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
     HJHookTask *newer = [HJHookTask new];
     newer.taskKey = @"key";
     newer.onStart = ^(HJHookTask *runningTask) { runningTask.taskCompletion(nil, nil); };
     [self.manager runTask:newer progress:nil completion:nil];
-    [self waitForExpectations:@[cancelled, ended] timeout:3 enforceOrder:YES];
+    [self waitForExpectations:@[cancelled, ended] timeout:HJTestTimeout enforceOrder:YES];
 }
 
 - (void)testEndsWhenManagerIsReleased {
@@ -2232,10 +2822,10 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
         [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
             [cancelled fulfill];
         }];
-        [self waitForExpectations:@[started] timeout:3];
+        [self waitForExpectations:@[started] timeout:HJTestTimeout];
         self.manager = nil;
     }
-    [self waitForExpectations:@[cancelled, ended] timeout:3 enforceOrder:YES];
+    [self waitForExpectations:@[cancelled, ended] timeout:HJTestTimeout enforceOrder:YES];
 }
 
 - (void)testNotBegunForTasksThatNeverStart {
@@ -2244,7 +2834,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     HJHookTask *first = [HJHookTask new];
     first.onStart = ^(HJHookTask *runningTask) { [started fulfill]; };
     [self.manager runTask:first progress:nil completion:nil];
-    [self waitForExpectations:@[started] timeout:3];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
 
     XCTestExpectation *cancelled = [self expectationWithDescription:@"queued and rejected by token"];
     cancelled.expectedFulfillmentCount = 2;
@@ -2258,7 +2848,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     HJTaskCancellationToken *token = [HJTaskCancellationToken new];
     [token cancel];
     [self.manager runTask:[self backgroundTask] progress:nil completion:completion cancellationToken:token];
-    [self waitForExpectations:@[cancelled] timeout:3];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
     XCTAssertEqual(self.app.beginCount, 0);
     XCTAssertEqual(self.app.endCount, 0);
 }

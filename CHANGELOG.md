@@ -1,6 +1,29 @@
 # Changelog
 
-## 未发布
+## 2.1.0
+
+### 新增
+
+- `HJTaskErrorInvalidTask`（Swift `HJTaskError.invalidTask`）：Objective-C 调用方提交 nil 任务时，completion 收到 `HJTaskStageRejected` 和这个错误，返回的 key 为空字符串。以前 Debug 触发断言；关闭断言的 Release 不回调，还会一直占住一个并发名额。
+
+### 修复
+
+- 任务在 `startTask` 等方法里长时间持有 `@synchronized(self)` 时，再次提交同一任务会立即被拒绝，不再卡住调用线程：提交改用内部的锁，不再锁任务对象。
+- `progress` 和 `completion` 最后在回调队列上释放。以前只被它们持有的对象（例如界面对象）偶尔会在后台线程释放。
+- `runTask:completionHandler:` 的 `completionHandler` 为 nil 时不再触发断言或崩溃，任务照常运行。
+- 取消共享的 `HJTaskCancellationToken` 时，整批任务先登记取消再投递取消通知。排队任务在启动前复查令牌，避免在批量取消期间抢到名额并执行。
+- `cancelAll` 同样先登记整批取消再投递：已占到名额但还没通过启动检查的任务不再启动，运行中的任务不再在取消期间以 `HJTaskStageFinished` 结束。
+- 降低并发上限后，若较早提交的任务已退回等待队列，正在运行的任务此时完成或被取消，后提交的任务不再抢先占用腾出的名额。
+- 生成 key 或安装回调时，KVO 或自定义属性访问器同步重入提交同一任务会被拒绝，避免覆盖回调、长期占用并发名额。在其中同步等待会提交同一任务的其他线程仍会死锁，限制见 README。
+- 管理器在加锁前保存 key 的字符串内容，避免在锁内调用自定义 NSString 子类的哈希或比较方法。
+- 测试的等待时间放宽到 30 秒（大量提交的压力用例 120 秒），电脑或 CI 繁忙时不再偶发超时；tvOS 上也运行后台任务的测试。
+- CI：pod 检查覆盖全部平台，并构建 Objective-C 示例，用 Xcode 27 构建 Swift 示例。
+- 文档补充：`startTask` 不应阻塞、同 key 替换时两个任务会短暂重叠、`taskCompletion` 只由管理器设置、App Extension 里没有后台时间；CocoaPods 的安装写法改为指定 Git 地址。
+- Swift 示例通过相对路径引用仓库根目录，改名或解压到带版本号的目录后也能构建。
+
+## 2.0.0
+
+不兼容 1.x，升级方法见 README 的“从 1.x 升级”。
 
 ### 新增
 
@@ -35,13 +58,6 @@
 - Objective-C 示例：连续运行时，旧任务的回调不再覆盖新任务的状态和进度。
 - 重复设置同一个并发 `callbackQueue` 后，前后提交的任务的回调不再重叠。
 - `cancelTask` 始终按 Manager 的 `qualityOfService` 执行，不再受调用取消的线程影响。
-
-## 2.0.0
-
-不兼容 1.x，升级方法见 README 的“从 1.x 升级”。
-
-### 修复
-
 - 没有 taskKey 的任务提交时崩溃。
 - Manager 释放后任务回调时野指针崩溃。
 - 排队中被取消的任务永远不结束，占住并发数。

@@ -5,6 +5,9 @@ on:
     branches: [master, main]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -15,7 +18,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Use the latest stable Xcode on the image
         uses: maxim-lobanov/setup-xcode@v1
@@ -31,24 +34,31 @@ jobs:
       - name: Unit tests with Thread Sanitizer (swift test)
         run: swift test --sanitize=thread
 
-      - name: Pick an iPhone simulator
-        # The newest iOS runtime on the image, so that the step does not depend on device names.
+      - name: Pick the simulators
+        # The newest runtime on the image, so that the step does not depend on device names.
         run: |
-          udid=$(xcrun simctl list -j devices available | python3 -c '
+          pick() {
+            xcrun simctl list -j devices available | python3 -c '
           import json, sys
+          platform, prefix = sys.argv[1:]
+          mark = ".SimRuntime." + platform + "-"
           devices = json.load(sys.stdin)["devices"]
-          runtimes = sorted((r for r in devices if ".SimRuntime.iOS-" in r),
-                            key=lambda r: [int(n) for n in r.split(".iOS-")[1].split("-")])
+          runtimes = sorted((r for r in devices if mark in r),
+                            key=lambda r: [int(n) for n in r.split(mark)[1].split("-")])
           for runtime in reversed(runtimes):
               for device in devices[runtime]:
-                  if device["name"].startswith("iPhone"):
+                  if device["name"].startswith(prefix):
                       print(device["udid"])
                       sys.exit()
-          sys.exit("No iPhone simulator on this image")')
-          xcrun simctl list devices | grep "$udid"
-          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          sys.exit("No " + prefix + " simulator on this image")' "$1" "$2"
+          }
+          ios=$(pick iOS iPhone)
+          tvos=$(pick tvOS "Apple TV")
+          xcrun simctl list devices | grep -E "$ios|$tvos"
+          echo "SIMULATOR_UDID=$ios" >> "$GITHUB_ENV"
+          echo "TV_SIMULATOR_UDID=$tvos" >> "$GITHUB_ENV"
 
-      # The background task tests (HJTaskBackgroundTests) build and run on iOS only.
+      # The background task tests (HJTaskBackgroundTests) build and run on iOS and tvOS only.
       - name: iOS tests
         run: |
           set -o pipefail
@@ -65,23 +75,63 @@ jobs:
             -derivedDataPath build/ios-tsan -resultBundlePath build/ios-tsan.xcresult 2>&1 | tee build/ios-tsan.log | grep -E "^Test Suite|error:|' failed|ThreadSanitizer"
           grep -q "Test Suite 'HJTaskBackgroundTests' passed" build/ios-tsan.log || { echo "HJTaskBackgroundTests did not run"; exit 1; }
 
-      - name: Build for tvOS, watchOS
+      - name: tvOS tests
         run: |
-          for platform in tvOS watchOS; do
-            xcodebuild build -scheme HJTask -destination "generic/platform=$platform Simulator" -quiet
-          done
+          set -o pipefail
+          mkdir -p build
+          xcodebuild test -scheme HJTask -destination "id=$TV_SIMULATOR_UDID" \
+            -derivedDataPath build/tvos -resultBundlePath build/tvos.xcresult 2>&1 | tee build/tvos.log | grep -E "^Test Suite|error:|' failed"
+          grep -q "Test Suite 'HJTaskBackgroundTests' passed" build/tvos.log || { echo "HJTaskBackgroundTests did not run"; exit 1; }
 
-      - name: Lint podspec
-        run: |
-          gem list -i cocoapods > /dev/null || gem install cocoapods
-          pod lib lint HJTask.podspec --allow-warnings --platforms=ios
+      - name: Build for watchOS
+        run: xcodebuild build -scheme HJTask -destination "generic/platform=watchOS Simulator" -quiet
 
       - name: Keep the test results
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-results
           path: |
             build/*.xcresult
             build/*.log
           if-no-files-found: ignore
+
+  cocoapods:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Use the latest stable Xcode on the image
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Install CocoaPods
+        run: gem list -i cocoapods > /dev/null || gem install cocoapods
+
+      - name: Lint podspec (all platforms)
+        run: pod lib lint HJTask.podspec
+
+      - name: Build the Objective-C example
+        run: |
+          cd Example
+          pod install
+          xcodebuild build -workspace HJTaskDemo.xcworkspace -scheme HJTaskDemo \
+            -destination 'generic/platform=iOS Simulator' -quiet
+
+  swift-example:
+    # The example uses Xcode 27's project.xcproj format.
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the Swift example from a renamed checkout
+        run: |
+          xcodebuild -version
+          checkout=$(mktemp -d "$RUNNER_TEMP/HJTask-main.XXXXXX")
+          cp -R Package.swift HJTask Tests Example-Swift "$checkout/"
+          cd "$checkout"
+          xcodebuild build -project Example-Swift/HJTaskDemo.xcodeproj -scheme HJTaskDemo \
+            -destination 'generic/platform=iOS Simulator' -quiet

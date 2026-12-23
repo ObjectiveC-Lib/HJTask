@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name            = 'HJTask'
-  s.version         = '2.0.0'
+  s.version         = '2.1.0'
   
   s.ios.deployment_target     = '15.0'
   s.osx.deployment_target     = '12.0'

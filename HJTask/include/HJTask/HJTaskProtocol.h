@@ -14,7 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
 typedef NS_ENUM(NSInteger, HJTaskStage) {
     HJTaskStageCancelled = 0,
     HJTaskStageFinished  = 1, /// ran and succeeded or failed (see error).
-    HJTaskStageRejected  = 2, /// never ran: the task was still running from an earlier submission (HJTaskErrorBusy).
+    HJTaskStageRejected  = 2, /// never ran: the task was still running from an earlier submission (HJTaskErrorBusy),
+                              /// or there was no task (HJTaskErrorInvalidTask).
 };
 
 FOUNDATION_EXPORT NSErrorDomain const HJTaskErrorDomain;
@@ -25,6 +26,8 @@ typedef NS_ERROR_ENUM(HJTaskErrorDomain, HJTaskError) {
     HJTaskErrorCancelled = 1,
     /// The task object was submitted again before its previous run ended. Nothing was started.
     HJTaskErrorBusy      = 2,
+    /// nil was submitted instead of a task (from Objective-C). Nothing was started.
+    HJTaskErrorInvalidTask = 3,
 };
 
 /// Identifies a task inside a HJTaskManager. Any non-empty string is a valid key.
@@ -37,7 +40,7 @@ typedef NSString * HJTaskKey;
 typedef void (NS_SWIFT_SENDABLE ^HJTaskProgressBlock)(HJTaskKey key, NSProgress * _Nullable progress);
 
 /// stage HJTaskStageCancelled comes with an HJTaskErrorCancelled error, HJTaskStageRejected with an
-/// HJTaskErrorBusy error; neither has a callbackInfo. callbackInfo is the value the task ended with
+/// HJTaskErrorBusy or HJTaskErrorInvalidTask error; neither has a callbackInfo. callbackInfo is the value the task ended with
 /// (see HJTaskCompletionHandler).
 typedef void (NS_SWIFT_SENDABLE ^HJTaskCompletionBlock)(HJTaskKey key,
                                                         HJTaskStage stage,
@@ -62,6 +65,12 @@ typedef void (NS_SWIFT_SENDABLE ^HJTaskCompletionHandler)(id NS_SWIFT_SENDABLE _
 /// the other on a background queue, never at the same time; the properties are set and read from
 /// other threads, so they must be thread safe (atomic).
 ///
+/// startTask must return soon: start the work on another queue or with an asynchronous API. Work done
+/// inside startTask cannot be stopped: cancelTask (and with it the cancelled completion, also when the
+/// background time expires) waits until startTask returns. It also blocks a thread for each running
+/// task: many of them, with no maxConcurrentTaskCount, can use up the threads of the process and hold up
+/// unrelated work. A task that has to block needs a maxConcurrentTaskCount.
+///
 /// Capture the progress and completion blocks in startTask before starting asynchronous work.
 /// Each block belongs to that submission. If the object is reused, its properties hold the
 /// new submission's blocks.
@@ -76,6 +85,8 @@ typedef void (NS_SWIFT_SENDABLE ^HJTaskCompletionHandler)(id NS_SWIFT_SENDABLE _
 /// Set by HJTaskManager before startTask, nil once the task ended.
 @property (copy, nullable) HJTaskProgressHandler taskProgress;
 /// Set by HJTaskManager before startTask, nil once the task ended. Call it once when the task ends.
+/// Only for HJTaskManager to set: a task whose taskCompletion is not nil counts as running, so if you
+/// set one yourself, every submission of the task is rejected with HJTaskErrorBusy.
 @property (copy, nullable) HJTaskCompletionHandler taskCompletion;
 
 - (void)startTask;
@@ -84,6 +95,7 @@ typedef void (NS_SWIFT_SENDABLE ^HJTaskCompletionHandler)(id NS_SWIFT_SENDABLE _
 @optional
 /// Keep running for a while when the app goes to the background (iOS, tvOS), until completion has
 /// been called or the time is up (the task is then cancelled). Default: NO.
+/// Has no effect in an app extension, on macOS and on watchOS: the task runs without background time.
 @property (readonly) BOOL taskAllowBackground;
 @end
 

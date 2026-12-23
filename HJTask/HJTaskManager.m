@@ -7,8 +7,44 @@
 //
 
 #import "HJTaskManager.h"
+#import <objc/runtime.h>
 #import <os/lock.h>
 #import "HJTaskOperation.h"
+
+// A custom NSString can return itself from -copy. Materialize its contents before
+// dictionary access so hash, equality and copying under _lock use Foundation strings.
+static NSString *HJTaskKeySnapshot(NSString *key) {
+    if (!key.length) return @"";
+    NSMutableString *snapshot = [NSMutableString string];
+    [snapshot appendString:key];
+    return [snapshot copy];
+}
+
+/// What the submissions of `task` synchronize on, in all managers. Not the task itself: it may hold
+/// @synchronized(self) for as long as its work takes, and a submission would wait for that.
+static id HJTaskSubmissionLock(id task) {
+    static const char kKey = 0;
+    static os_unfair_lock tableLock = OS_UNFAIR_LOCK_INIT;
+    id created = [NSObject new];
+    os_unfair_lock_lock(&tableLock);
+    id lock = objc_getAssociatedObject(task, &kKey);
+    if (!lock) {
+        lock = created;
+        // Replaces nothing, so it releases nothing under the lock.
+        objc_setAssociatedObject(task, &kKey, lock, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    os_unfair_lock_unlock(&tableLock);
+    return lock;
+}
+
+// The submission lock excludes other threads, but a synchronous observer can
+// submit again on this thread, even via another manager or an intervening task.
+typedef struct HJTaskSubmission {
+    __strong id task;
+    __strong NSString *key;
+    struct HJTaskSubmission *previous;
+} HJTaskSubmission;
+static _Thread_local HJTaskSubmission *HJCurrentSubmission;
 
 /// Delivers progress on a queue, at most one pending delivery at a time (the latest progress wins).
 @interface HJTaskProgressRelay : NSObject
@@ -16,13 +52,40 @@
 - (void)report:(nullable NSProgress *)progress;
 /// Drops the reports from now on: called before the completion is enqueued, so it comes last.
 - (void)close;
+/// Releases the block. Called on the queue, after the last delivery.
+- (void)releaseBlock;
+@end
+
+/// Holds the completion of the caller until the callback queue takes it, so that its last reference is
+/// released there, not on the queue of the task.
+@interface HJTaskCompletionBox : NSObject
+- (instancetype)initWithBlock:(HJTaskCompletionBlock)block;
+/// The block, only the first time.
+- (nullable HJTaskCompletionBlock)take NS_RETURNS_RETAINED;
+@end
+
+@implementation HJTaskCompletionBox {
+    HJTaskCompletionBlock _block;  // used by one thread at a time: made with the operation, then taken once
+}
+
+- (instancetype)initWithBlock:(HJTaskCompletionBlock)block {
+    if (self = [super init]) _block = [block copy];
+    return self;
+}
+
+- (HJTaskCompletionBlock)take {
+    HJTaskCompletionBlock block = _block;
+    _block = nil;
+    return block;
+}
+
 @end
 
 @implementation HJTaskProgressRelay {
     os_unfair_lock _lock;
     HJTaskKey _key;
     dispatch_queue_t _queue;
-    HJTaskProgressBlock _block;
+    HJTaskProgressBlock _block;  // used on _queue only
     NSProgress *_latest;
     BOOL _scheduled;
     BOOL _closed;
@@ -58,7 +121,8 @@
             self->_latest = nil;
             self->_scheduled = NO;
             os_unfair_lock_unlock(&self->_lock);
-            self->_block(self->_key, latest);
+            HJTaskProgressBlock block = self->_block;
+            if (block) block(self->_key, latest);
         });
     }
     os_unfair_lock_unlock(&_lock);
@@ -68,6 +132,10 @@
     os_unfair_lock_lock(&_lock);
     _closed = YES;
     os_unfair_lock_unlock(&_lock);
+}
+
+- (void)releaseBlock {
+    _block = nil;
 }
 
 @end
@@ -112,8 +180,15 @@
     NSArray<HJTaskOperation *> *operations = _operations.allObjects;
     [_operations removeAllObjects];
     os_unfair_lock_unlock(&_lock);
+
+    // Delivery can release slots, invoke task setters and reenter a manager.
+    // Claim the whole batch first, without holding the token lock.
+    NSMutableArray<HJTaskOperation *> *claimed = [NSMutableArray arrayWithCapacity:operations.count];
     for (HJTaskOperation *operation in operations) {
-        [operation cancel];
+        if ([operation requestCancellation]) [claimed addObject:operation];
+    }
+    for (HJTaskOperation *operation in claimed) {
+        [operation deliverCancellation];
     }
 }
 
@@ -237,6 +312,7 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
 
 - (HJTaskOperation *)operationForTask:(id<HJTaskProtocol>)task
                                  key:(HJTaskKey)key
+                   cancellationToken:(HJTaskCancellationToken *)token
                        callbackQueue:(dispatch_queue_t)callbackQueue
                             progress:(HJTaskProgressBlock)progress
                           completion:(HJTaskCompletionBlock)completion {
@@ -249,6 +325,7 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
         };
     }
     
+    HJTaskCompletionBox *box = completion ? [[HJTaskCompletionBox alloc] initWithBlock:completion] : nil;
     // Set before the operation is added to the queue, so before it can complete.
     __block __weak HJTaskOperation *weakOperation = nil;
     __weak typeof(self) weakSelf = self;
@@ -256,9 +333,12 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
         HJTaskOperation *operation = weakOperation;
         if (operation) [weakSelf removeOperation:operation forKey:key];
         [relay close];
-        if (completion) {
+        if (box || relay) {
+            // Both blocks end on the callback queue, with the objects that only they hold.
             dispatch_async(callbackQueue, ^{
-                completion(key, stage, callbackInfo, error);
+                [relay releaseBlock];
+                HJTaskCompletionBlock block = [box take];
+                if (block) block(key, stage, callbackInfo, error);
                 // Not before: in the background the app could be suspended without calling completion.
                 [operation endBackgroundTask];
             });
@@ -272,8 +352,12 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
                                                             progress:operationProgress
                                                           completion:operationCompletion];
     weakOperation = operation;
+    __weak HJTaskCancellationToken *weakToken = token;
     operation.shouldStartTask = ^BOOL(HJTaskOperation *startingOperation, qos_class_t *qos) {
-        return [weakSelf confirmSlotOfOperation:startingOperation qos:qos];
+        if (![weakSelf confirmSlotOfOperation:startingOperation qos:qos]) return NO;
+        // An unrelated task may have freed this slot while the token was still
+        // marking its batch. The token owns cancellation delivery in that case.
+        return !weakToken.isCancelled;
     };
     return operation;
 }
@@ -288,37 +372,50 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
             progress:(HJTaskProgressBlock)progress
           completion:(HJTaskCompletionBlock)completion
    cancellationToken:(HJTaskCancellationToken *)cancellationToken {
-    NSParameterAssert(task);
     os_unfair_lock_lock(&_lock);
     dispatch_queue_t callbackQueue = _serialCallbackQueue;
     os_unfair_lock_unlock(&_lock);
 
-    HJTaskKey key;
+    if (!task) {
+        [self rejectWithKey:@"" error:HJTaskMakeError(HJTaskErrorInvalidTask, @"There is no task to run")
+          cancellationToken:cancellationToken callbackQueue:callbackQueue completion:completion];
+        return @"";
+    }
+
+    HJTaskKey key = nil;
     HJTaskOperation *operation = nil;
-    @synchronized (task) {
-        key = [task.taskKey copy] ?: @"";
-        if (!task.taskCompletion) {
-            if (key.length == 0) {
-                key = [NSUUID UUID].UUIDString;
-                task.taskKey = key;
+    @synchronized (HJTaskSubmissionLock(task)) {
+        for (HJTaskSubmission *entry = HJCurrentSubmission; entry; entry = entry->previous) {
+            if (entry->task == task) {
+                key = entry->key;
+                break;
             }
-            operation = [self operationForTask:task key:key callbackQueue:callbackQueue
-                                     progress:progress completion:completion];
+        }
+        if (!key) {
+            HJTaskSubmission entry = { task, @"", HJCurrentSubmission };
+            HJCurrentSubmission = &entry;
+            @try {
+                key = HJTaskKeySnapshot(task.taskKey);
+                entry.key = key;
+                if (!task.taskCompletion) {
+                    if (key.length == 0) {
+                        key = [NSUUID UUID].UUIDString;
+                        entry.key = key;
+                        task.taskKey = key;
+                    }
+                    operation = [self operationForTask:task key:key cancellationToken:cancellationToken
+                                         callbackQueue:callbackQueue
+                                             progress:progress completion:completion];
+                }
+            } @finally {
+                HJCurrentSubmission = entry.previous;
+            }
         }
     }
     if (!operation) {
         // Still running from an earlier submission: its blocks would be replaced and its work mixed up.
-        if (completion) {
-            // A cancelled token comes first: the result does not depend on the task being busy.
-            BOOL cancelled = cancellationToken.isCancelled;
-            HJTaskStage stage = cancelled ? HJTaskStageCancelled : HJTaskStageRejected;
-            NSError *error = cancelled
-                ? HJTaskMakeError(HJTaskErrorCancelled, @"HJTask cancelled")
-                : HJTaskMakeError(HJTaskErrorBusy, @"HJTask is already running");
-            dispatch_async(callbackQueue, ^{
-                completion(key, stage, nil, error);
-            });
-        }
+        [self rejectWithKey:key error:HJTaskMakeError(HJTaskErrorBusy, @"HJTask is already running")
+          cancellationToken:cancellationToken callbackQueue:callbackQueue completion:completion];
         return key;
     }
     os_unfair_lock_lock(&_lock);
@@ -343,6 +440,24 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
     [self scheduleStarts];
     
     return key;
+}
+
+/// Ends a submission that started nothing.
+- (void)rejectWithKey:(HJTaskKey)key
+                error:(NSError *)error
+    cancellationToken:(HJTaskCancellationToken *)cancellationToken
+        callbackQueue:(dispatch_queue_t)callbackQueue
+           completion:(HJTaskCompletionBlock)completion {
+    if (!completion) return;
+    // A cancelled token comes first: the result does not depend on the task.
+    HJTaskStage stage = HJTaskStageRejected;
+    if (cancellationToken.isCancelled) {
+        stage = HJTaskStageCancelled;
+        error = HJTaskMakeError(HJTaskErrorCancelled, @"HJTask cancelled");
+    }
+    dispatch_async(callbackQueue, ^{
+        completion(key, stage, nil, error);
+    });
 }
 
 /// Schedules one -startNextOperation for each free slot that a waiting operation can take.
@@ -382,17 +497,20 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
 - (BOOL)confirmSlotOfOperation:(HJTaskOperation *)operation qos:(qos_class_t *)qos {
     os_unfair_lock_lock(&_lock);
     BOOL confirmed = [_running containsObject:operation];
-    if (confirmed && ![self hasSlotWithCount:_running.count - 1]) {
-        NSUInteger count = 0;
+    // An earlier reservation may already have been withdrawn. Its owner keeps
+    // priority even if a running task ended between the two slot checks.
+    BOOL earlierWaiting = _waiting.count && _waiting.firstObject.submissionNumber < operation.submissionNumber;
+    if (confirmed && _maxConcurrentTaskCount > 0 &&
+        (earlierWaiting || ![self hasSlotWithCount:_running.count - 1])) {
+        NSUInteger index = 0;
+        while (index < _waiting.count && _waiting[index].submissionNumber < operation.submissionNumber) index++;
+        NSUInteger count = index;
         for (HJTaskOperation *other in _running) {
             if (other.slotConfirmed || other.submissionNumber < operation.submissionNumber) count++;
         }
         if (![self hasSlotWithCount:count]) {
             confirmed = NO;
-            // No start to schedule: the operations counted above do that when they complete.
             [_running removeObject:operation];
-            NSUInteger index = 0;
-            while (index < _waiting.count && _waiting[index].submissionNumber < operation.submissionNumber) index++;
             [_waiting insertObject:operation atIndex:index];
         }
     }
@@ -401,6 +519,8 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
         *qos = HJQoSClass(_qualityOfService);
     }
     os_unfair_lock_unlock(&_lock);
+    // Giving up this reservation may have freed the only slot for an earlier task.
+    if (!confirmed) [self scheduleStarts];
     return confirmed;
 }
 
@@ -424,22 +544,23 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
 
 - (void)runTask:(id<HJTaskProtocol>)task
 completionHandler:(void (^)(id _Nullable, NSError * _Nullable))completionHandler {
-    NSParameterAssert(completionHandler);
-    [self runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id callbackInfo, NSError *error) {
-        completionHandler(callbackInfo, error);
-    }];
+    [self runTask:task cancellationToken:nil completionHandler:completionHandler];
 }
 
 - (void)runTask:(id<HJTaskProtocol>)task
 cancellationToken:(HJTaskCancellationToken *)cancellationToken
 completionHandler:(void (^)(id _Nullable, NSError * _Nullable))completionHandler {
-    NSParameterAssert(completionHandler);
-    [self runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id callbackInfo, NSError *error) {
-        completionHandler(callbackInfo, error);
-    } cancellationToken:cancellationToken];
+    HJTaskCompletionBlock completion = nil;
+    if (completionHandler) {  // nil is not allowed, but must not crash in the middle of the submission
+        completion = ^(HJTaskKey key, HJTaskStage stage, id callbackInfo, NSError *error) {
+            completionHandler(callbackInfo, error);
+        };
+    }
+    [self runTask:task progress:nil completion:completion cancellationToken:cancellationToken];
 }
 
 - (void)cancelWithKey:(HJTaskKey)key {
+    key = HJTaskKeySnapshot(key);
     if (key.length == 0) return;
     
     os_unfair_lock_lock(&_lock);
@@ -451,10 +572,10 @@ completionHandler:(void (^)(id _Nullable, NSError * _Nullable))completionHandler
 
 - (void)cancelTask:(id<HJTaskProtocol>)task {
     if (!task) return;
-    HJTaskKey key = task.taskKey;  // read outside the lock: it calls the task
+    HJTaskKey key = HJTaskKeySnapshot(task.taskKey);
     
     os_unfair_lock_lock(&_lock);
-    HJTaskOperation *operation = key ? _operations[key] : nil;
+    HJTaskOperation *operation = _operations[key];
     if (![operation isRunningTask:task]) {
         // The key was changed on the task after it was submitted.
         operation = nil;
@@ -478,6 +599,7 @@ completionHandler:(void (^)(id _Nullable, NSError * _Nullable))completionHandler
 }
 
 - (BOOL)containsTaskWithKey:(HJTaskKey)key {
+    key = HJTaskKeySnapshot(key);
     if (key.length == 0) return NO;
     os_unfair_lock_lock(&_lock);
     BOOL contains = _operations[key] != nil;
@@ -493,10 +615,16 @@ completionHandler:(void (^)(id _Nullable, NSError * _Nullable))completionHandler
     // Taken away at once: a slot freed below starts none of them, and they are not removed one by one.
     waiting = _waiting;
     _waiting = [NSMutableOrderedSet orderedSet];
+    // Claimed under the lock of the slot check: a task that has a slot but has not passed that check
+    // cannot start any more. Delivered without the lock: it calls out.
+    NSMutableArray<HJTaskOperation *> *claimed = [NSMutableArray arrayWithCapacity:operations.count];
+    for (HJTaskOperation *operation in operations) {
+        if ([operation requestCancellation]) [claimed addObject:operation];
+    }
     os_unfair_lock_unlock(&_lock);
     
-    for (HJTaskOperation *operation in operations) {
-        [operation cancel];
+    for (HJTaskOperation *operation in claimed) {
+        [operation deliverCancellation];
     }
 }
 
