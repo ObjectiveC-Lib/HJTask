@@ -9,7 +9,7 @@
 HJTask 2.x 还没有发布到 CocoaPods 的公共仓库，需要指定 Git 地址：
 
 ```ruby
-pod 'HJTask', :git => 'https://github.com/ObjectiveC-Lib/HJTask.git', :tag => '2.1.0'
+pod 'HJTask', :git => 'https://github.com/ObjectiveC-Lib/HJTask.git', :tag => '2.2.0'
 ```
 
 ### Swift Package Manager
@@ -24,7 +24,7 @@ https://github.com/ObjectiveC-Lib/HJTask.git
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ObjectiveC-Lib/HJTask.git", from: "2.1.0")
+    .package(url: "https://github.com/ObjectiveC-Lib/HJTask.git", from: "2.2.0")
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
@@ -46,7 +46,7 @@ import HJTask              // Swift
 注意：
 
 - 纯 Objective-C 库，SPM 和 CocoaPods 下都是模块 `HJTask`，也可以写 `@import HJTask;`。
-- 支持 iOS 15+、macOS 12+、tvOS 15+、watchOS 8+（SPM 需要 Xcode 16+）。后台执行（`taskAllowBackground`）只在 iOS / tvOS 的 App 里生效，在 App Extension 里不起作用。
+- 支持 iOS 15+、macOS 12+、tvOS 15+、watchOS 9+（SPM 需要 Xcode 16+）。后台执行（`taskAllowBackground`）在 iOS / tvOS 的 App 和 App Extension 里生效。
 
 ## 使用
 
@@ -88,6 +88,27 @@ HJTaskKey key = [manager runTask:task
 [manager cancelAll];
 ```
 
+用 Swift 写任务时，如果工程的默认隔离是 `MainActor`（Build Settings 里的 Default Actor Isolation），要给类加上 `nonisolated`。`startTask` / `cancelTask` 在后台线程调用，不加的话 Swift 6 模式编译报错，Swift 5 模式能编译，但会在后台线程访问本应只在主线程使用的属性：
+
+```swift
+nonisolated final class LoadTask: HJBaseTask, @unchecked Sendable {
+    private var work: DispatchWorkItem?  // 只在 startTask / cancelTask 里使用，两者不会同时调用
+
+    override func startTask() {
+        let complete = taskCompletion     // 先保存本次的回调
+        let work = DispatchWorkItem { complete?("结果", nil) }
+        self.work = work
+        DispatchQueue.global().async(execute: work)
+    }
+
+    override func cancelTask() {
+        work?.cancel()
+    }
+}
+```
+
+任务类要遵守 `Sendable`（自己保证线程安全时用 `@unchecked Sendable`，如上例），否则传给 `runTask` 时编译器会警告：任务在后台线程运行，提交之后再从别的线程读写它的普通属性就是数据竞争。
+
 Swift 里也可以直接 `await` 结果，来自 Objective-C 的 `runTask:completionHandler:`。任务被取消（`cancel(key:)`、`cancel(task:)`、`cancelAll()`、被同 key 替换）时抛出 `HJTaskError.cancelled`：
 
 ```swift
@@ -127,7 +148,11 @@ extension HJTaskManager {
 - `HJTaskManager` 释放时会取消它的所有任务。
 - 取消还没开始的任务（排队中）时立即回调 `HJTaskStageCancelled`，不用等并发名额。
 - `taskCount` 是还没结束的任务数，`containsTaskWithKey:` 查询某个 key 的任务是否还没结束。任务在 completion 交给回调队列时结束：取消中的任务（`cancelTask` 还没返回）仍算在内，无论用哪种方式取消；被同 key 替换的旧任务不算。
-- `taskAllowBackground` 为 YES 时，任务在 App 退到后台后会申请后台时间继续执行，时间耗尽时任务被取消。
+- `taskAllowBackground` 为 YES 时，任务在启动时（紧接着调用 `startTask` 之前）申请后台时间，不论 App 当时在前台还是后台；App 退到后台后任务可以继续执行，时间耗尽时任务被取消。排队中的任务还没有申请，不会让 App 保持运行。
+- 后台时间耗尽时，同一个 Manager 里还在排队、`taskAllowBackground` 为 YES 的任务不会接着启动：App 里等回到前台再按提交顺序启动，App Extension 里直接取消。没有设置它的任务和之后才提交的任务不受影响。
+- `cancelTask` 要尽快返回：取消回调在它之后。后台时间耗尽后，系统可能在几秒内挂起进程，来不及送达的回调要等进程恢复运行；进程被系统结束（扩展里很常见）就收不到了。
+- 在 App Extension 里，`taskAllowBackground` 改用系统的 `performExpiringActivity` 申请时间。时间由系统决定，通常只有几十秒，也可能不给；申请不到时任务照常运行，但扩展随时可能被挂起或结束，任务可能中断且收不到回调。较长的上传、下载请用后台 `URLSession`。申请期间会占用一个系统线程，所有任务共用这一个。
+- 扩展的后台时间是异步批准的，比提交任务稍晚。请求在批准之前就结束时，系统会马上挂起扩展，任务停在中途，也没有回调。所以不要刚提交完就结束请求，示例里都等 1 秒：自定义扩展（ExtensionFoundation）晚一点回复，App 收到后才断开（`HJTaskDemoCustom/CustomExtension.swift`）；小组件晚一点交出时间线（`HJTaskDemoWidget/TaskWidget.swift`）；操作扩展晚一点调用 `completeRequest`。
 
 ### 从 1.x 升级
 
@@ -137,7 +162,7 @@ extension HJTaskManager {
 - 任务的 `taskMaxConcurrentCount` 改为 `HJTaskManager.maxConcurrentTaskCount`。
 - 取消的错误改为 `HJTaskErrorDomain` / `HJTaskErrorCancelled`（原来是 `NSURLErrorCancelled`）。
 - `HJCreateTaskKey` 已删除：任何非空字符串都可以直接当 key，例如 `task.taskKey = @"avatar"`。
-- 最低支持 iOS 15 / macOS 12 / tvOS 15 / watchOS 8。
+- 最低支持 iOS 15 / macOS 12 / tvOS 15 / watchOS 9。
 - 任务结果 `callbackInfo` 在 Swift 里是 `(any Sendable)?`。
 
 ## 测试
@@ -148,8 +173,21 @@ swift test   # 在 macOS 上运行 Tests/HJTaskTests（Objective-C）和 Tests/H
 
 ## 示例工程
 
-- `Example/`：Objective-C，通过 CocoaPods 集成（先 `pod install`，再打开 `HJTaskDemo.xcworkspace`）。演示继承 `HJBaseTask` 写任务、运行、进度和取消，见 `HJTaskDemo/ViewController.m`。
-- `Example-Swift/`：SwiftUI，通过 Swift Package Manager 引用本仓库根目录的包，直接打开 `HJTaskDemo.xcodeproj` 即可。演示执行任务、取消、同一个 key 替换旧任务、并发数限制，任务的写法见 `Examples/DemoTask.swift`。
+- `Example/`：Objective-C，通过 CocoaPods 集成（先 `pod install`，再打开 `HJTaskDemo.xcworkspace`）。演示继承 `HJBaseTask` 写任务（`HJTaskDemo/DemoTask.m`）、运行、进度和取消（`HJTaskDemo/ViewController.m`）。
+- `Example-Swift/`：SwiftUI，通过 Swift Package Manager 引用本仓库根目录的包，直接打开 `HJTaskDemo.xcodeproj` 即可。演示执行任务、取消、同一个 key 替换旧任务、并发数限制，任务的写法见 `Shared/DemoTask.swift`。
+
+两个示例都有下面四种 App Extension，用 `taskAllowBackground` 让任务在请求结束后继续运行：
+
+| 扩展 | target | 怎样启动 | 系统要求 |
+|---|---|---|---|
+| 自定义扩展（ExtensionFoundation） | `HJTaskDemoCustom` | App 直接启动 | iOS 26 |
+| 操作扩展 | `HJTaskDemoAction` | 分享面板，结果用通知显示 | 与 App 相同 |
+| 小组件 | `HJTaskDemoWidget` | 加到主屏幕后由 App 刷新 | iOS 17 |
+| 通知内容扩展 | `HJTaskDemoNotification` | 长按展开通知 | 与 App 相同 |
+
+App 里的“扩展测试”页面在 App 和每个扩展里各运行两种任务，并显示通过或失败：短任务约 10 秒，应当完成；长任务应当在后台时间耗尽时取消。`HJTaskDemoUITests` 自动跑一遍短任务，在 Xcode 里按 ⌘U 运行。长任务请手动运行：连着 UI 测试时，系统不会让 App 的后台时间耗尽。
+
+结果通过 App Group 传回 App。在真机上运行时，把开发团队、Bundle ID 和 App Group 换成自己的：App Group 在 `.entitlements` 和 `ExtensionTest` 里，自定义扩展点的名字在它的 `Info.plist` 和 `CustomExtension.swift` 里，以 App 的 Bundle ID 开头。
 
 ## License
 

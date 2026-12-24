@@ -7,40 +7,207 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0243D7C0D14A6E9616DA0195 /* ExtensionUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 719BBCD573709C4B999AD290 /* ExtensionUITests.swift */; };
+		089DBAB7E4674463C9B2094A /* Pods_HJTaskDemoAction.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AADDC4BD1E7066D334C16672 /* Pods_HJTaskDemoAction.framework */; };
+		1A172E63C1838BDC1E415E93 /* ActionRequestHandler.m in Sources */ = {isa = PBXBuildFile; fileRef = FDD08E9A203B812F684CE818 /* ActionRequestHandler.m */; };
+		1F800E4E1F52F23D69A35A04 /* CustomExtensionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3C9B96F0B9CC3B8762A2677 /* CustomExtensionService.swift */; };
+		25F61906FC4BE3C3D782A139 /* Pods_HJTaskDemoNotification.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = EE799A23C4342596DA4AD400 /* Pods_HJTaskDemoNotification.framework */; };
+		2C52B455F1A513CAE4D2991D /* HJTaskDemoWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 8B39EA4410DFD253DAC67730 /* HJTaskDemoWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		34A01520F2A3E5C8CBEB7C28 /* Pods_HJTaskDemoCustom.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 19C56C1EAAD77F6D6809DC9C /* Pods_HJTaskDemoCustom.framework */; };
+		39B0455DDBCDA2D42275C755 /* ExtensionTest.m in Sources */ = {isa = PBXBuildFile; fileRef = 9989C47F6499E8F8516A5DB9 /* ExtensionTest.m */; };
+		40E7F183D187C6D5C8ED74CB /* ExtensionTest.m in Sources */ = {isa = PBXBuildFile; fileRef = 9989C47F6499E8F8516A5DB9 /* ExtensionTest.m */; };
+		44B7CCB592A55DF50DE062BD /* ExtensionTestViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = A835AFC8BCB2D3E5318DD5C0 /* ExtensionTestViewController.m */; };
+		44D0EF1D52C5BAFB20C2E1A7 /* DemoTask.m in Sources */ = {isa = PBXBuildFile; fileRef = AB25E254ADE6E93701BA933A /* DemoTask.m */; };
+		455B23E1C03FF9820D55B123 /* ExtensionLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8622F2BB34B919426C462F2E /* ExtensionLauncher.swift */; };
+		4FA8DD501D57B0062BB17C4F /* DemoTask.m in Sources */ = {isa = PBXBuildFile; fileRef = AB25E254ADE6E93701BA933A /* DemoTask.m */; };
 		551CE86A25A463C70054ACBD /* AppDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = 551CE86925A463C70054ACBD /* AppDelegate.m */; };
-		5A0C0E0329D0000100C0FFEE /* SceneDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C0E0229D0000100C0FFEE /* SceneDelegate.m */; };
 		551CE87025A463C70054ACBD /* ViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 551CE86F25A463C70054ACBD /* ViewController.m */; };
-		551CE87325A463C70054ACBD /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 551CE87125A463C70054ACBD /* Main.storyboard */; };
 		551CE87525A463C80054ACBD /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 551CE87425A463C80054ACBD /* Assets.xcassets */; };
 		551CE87825A463C80054ACBD /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 551CE87625A463C80054ACBD /* LaunchScreen.storyboard */; };
 		551CE87B25A463C80054ACBD /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 551CE87A25A463C80054ACBD /* main.m */; };
+		58F8B09F5B785F21BC30BF2C /* DemoTask.m in Sources */ = {isa = PBXBuildFile; fileRef = AB25E254ADE6E93701BA933A /* DemoTask.m */; };
+		5A0C0E0329D0000100C0FFEE /* SceneDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = 5A0C0E0229D0000100C0FFEE /* SceneDelegate.m */; };
+		60B1D7E914A39251F873A257 /* NotificationViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = BA10810EBAF0C9BB40A61BB4 /* NotificationViewController.m */; };
+		6671CFBEE21B41373A8023CD /* CustomExtension.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAA2F238E7F10C733DB4CC9C /* CustomExtension.swift */; };
+		6E531DCD01F74DC3E3B7C84E /* HJTaskDemoCustom.appex in Embed ExtensionKit Extensions */ = {isa = PBXBuildFile; fileRef = A5745F67230ABDDCD78268C9 /* HJTaskDemoCustom.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		7A4EAEC818ADA3646560C799 /* ExtensionTest.m in Sources */ = {isa = PBXBuildFile; fileRef = 9989C47F6499E8F8516A5DB9 /* ExtensionTest.m */; };
+		7C679B473A25B9B36891B3DD /* CustomExtensionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3C9B96F0B9CC3B8762A2677 /* CustomExtensionService.swift */; };
+		82BCC7C835B9BD5639BFFE35 /* DemoTask.m in Sources */ = {isa = PBXBuildFile; fileRef = AB25E254ADE6E93701BA933A /* DemoTask.m */; };
+		98F28DBCE72F7478AE045DE0 /* HJTaskDemoAction.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BFDCCF64ADEFA95DF9691E80 /* HJTaskDemoAction.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A423E7AD35B7CB9974EED266 /* DemoTask.m in Sources */ = {isa = PBXBuildFile; fileRef = AB25E254ADE6E93701BA933A /* DemoTask.m */; };
+		BDAD825A5E143922628A9067 /* Pods_HJTaskDemoWidget.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 18D48A3B80664733C3E8DFC3 /* Pods_HJTaskDemoWidget.framework */; };
+		C568D71CD3D3C6413533932E /* ExtensionTest.m in Sources */ = {isa = PBXBuildFile; fileRef = 9989C47F6499E8F8516A5DB9 /* ExtensionTest.m */; };
 		E23A6838BD823E7BAAF43B7B /* Pods_HJTaskDemo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AE58765A66930CA3135749FA /* Pods_HJTaskDemo.framework */; };
+		E704F09372D91DB72680B96F /* ExtensionTest.m in Sources */ = {isa = PBXBuildFile; fileRef = 9989C47F6499E8F8516A5DB9 /* ExtensionTest.m */; };
+		EC92A22ECAB3BF9CCAFE4DC3 /* HJTaskDemoNotification.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = DD531C08884AF6B92A9414A5 /* HJTaskDemoNotification.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F8B32157587BC12B5EDB4726 /* TaskWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = E61DC745ABC9D9C9DAE9807D /* TaskWidget.swift */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		0C176FA00EE23377C8F9D209 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 551CE85D25A463C60054ACBD /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1608FEF74A6F43204884DAAA;
+			remoteInfo = HJTaskDemoAction;
+		};
+		D5AEF9404E273EBAC1B9ED50 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 551CE85D25A463C60054ACBD /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E9FB4597847F866C5C0F3A29;
+			remoteInfo = HJTaskDemoCustom;
+		};
+		DC10267086B80AC5473ADECE /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 551CE85D25A463C60054ACBD /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C482F5F0D2FE827E72855367;
+			remoteInfo = HJTaskDemoWidget;
+		};
+		E809D175955AA62511F5DFE7 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 551CE85D25A463C60054ACBD /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 6026960A7F22ABE55D993417;
+			remoteInfo = HJTaskDemoNotification;
+		};
+		FE9C6A33D187D05C3FAD4EF2 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 551CE85D25A463C60054ACBD /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 551CE86425A463C60054ACBD;
+			remoteInfo = HJTaskDemo;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		3FF525DEE9D65B89224E5098 /* Embed ExtensionKit Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(EXTENSIONS_FOLDER_PATH)";
+			dstSubfolderSpec = 16;
+			files = (
+				6E531DCD01F74DC3E3B7C84E /* HJTaskDemoCustom.appex in Embed ExtensionKit Extensions */,
+			);
+			name = "Embed ExtensionKit Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BAA475BF6BA92E6AB550C756 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				98F28DBCE72F7478AE045DE0 /* HJTaskDemoAction.appex in Embed Foundation Extensions */,
+				2C52B455F1A513CAE4D2991D /* HJTaskDemoWidget.appex in Embed Foundation Extensions */,
+				EC92A22ECAB3BF9CCAFE4DC3 /* HJTaskDemoNotification.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		0AE8059C257FD017ABC2ACA7 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		0C86B296D5DC6946FEB66222 /* HJTaskDemoUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HJTaskDemoUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		0EDCAC939D0883AEEC837E96 /* ActionRequestHandler.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = ActionRequestHandler.h; sourceTree = "<group>"; };
+		105D7230521A36E1B9F94FA6 /* DemoTask.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = DemoTask.h; sourceTree = "<group>"; };
+		18D48A3B80664733C3E8DFC3 /* Pods_HJTaskDemoWidget.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_HJTaskDemoWidget.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		19328BE2DF2C63BCF9FBD4F5 /* Pods-HJTaskDemoCustom.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-HJTaskDemoCustom.release.xcconfig"; path = "Target Support Files/Pods-HJTaskDemoCustom/Pods-HJTaskDemoCustom.release.xcconfig"; sourceTree = "<group>"; };
+		19C56C1EAAD77F6D6809DC9C /* Pods_HJTaskDemoCustom.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_HJTaskDemoCustom.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		321794DE8C093B93B1BB9FA5 /* ExtensionTest.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = ExtensionTest.h; sourceTree = "<group>"; };
+		3795CAEF95DD6BE1651CDF61 /* Pods-HJTaskDemoAction.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-HJTaskDemoAction.debug.xcconfig"; path = "Target Support Files/Pods-HJTaskDemoAction/Pods-HJTaskDemoAction.debug.xcconfig"; sourceTree = "<group>"; };
 		4A4D98703077AA617E298258 /* Pods-HJTaskDemo.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-HJTaskDemo.debug.xcconfig"; path = "Target Support Files/Pods-HJTaskDemo/Pods-HJTaskDemo.debug.xcconfig"; sourceTree = "<group>"; };
 		551CE86525A463C60054ACBD /* HJTaskDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HJTaskDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		551CE86825A463C70054ACBD /* AppDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AppDelegate.h; sourceTree = "<group>"; };
 		551CE86925A463C70054ACBD /* AppDelegate.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AppDelegate.m; sourceTree = "<group>"; };
-		5A0C0E0129D0000100C0FFEE /* SceneDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SceneDelegate.h; sourceTree = "<group>"; };
-		5A0C0E0229D0000100C0FFEE /* SceneDelegate.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SceneDelegate.m; sourceTree = "<group>"; };
 		551CE86E25A463C70054ACBD /* ViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ViewController.h; sourceTree = "<group>"; };
 		551CE86F25A463C70054ACBD /* ViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ViewController.m; sourceTree = "<group>"; };
-		551CE87225A463C70054ACBD /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		551CE87425A463C80054ACBD /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		551CE87725A463C80054ACBD /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		551CE87925A463C80054ACBD /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		551CE87A25A463C80054ACBD /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		58AF98CDF2AB355E17A43950 /* HJTaskDemo-Bridging-Header.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = "HJTaskDemo-Bridging-Header.h"; sourceTree = "<group>"; };
+		5A0C0E0129D0000100C0FFEE /* SceneDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SceneDelegate.h; sourceTree = "<group>"; };
+		5A0C0E0229D0000100C0FFEE /* SceneDelegate.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SceneDelegate.m; sourceTree = "<group>"; };
+		69E93356FBAFCEC555AAA049 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		719BBCD573709C4B999AD290 /* ExtensionUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ExtensionUITests.swift; sourceTree = "<group>"; };
+		7D8B765353BCBC433CACF435 /* HJTaskDemo.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = HJTaskDemo.entitlements; sourceTree = "<group>"; };
+		8143FBB2B1723319E1A76D6C /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		8622F2BB34B919426C462F2E /* ExtensionLauncher.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ExtensionLauncher.swift; sourceTree = "<group>"; };
+		89D2B6A0D2112C7260EDE170 /* NotificationViewController.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = NotificationViewController.h; sourceTree = "<group>"; };
+		8B39EA4410DFD253DAC67730 /* HJTaskDemoWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HJTaskDemoWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		8BAD01B6C2D1732ABB1CAA72 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		9989C47F6499E8F8516A5DB9 /* ExtensionTest.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = ExtensionTest.m; sourceTree = "<group>"; };
+		A368F4220099866C6BC5DDF3 /* Pods-HJTaskDemoWidget.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-HJTaskDemoWidget.debug.xcconfig"; path = "Target Support Files/Pods-HJTaskDemoWidget/Pods-HJTaskDemoWidget.debug.xcconfig"; sourceTree = "<group>"; };
+		A5745F67230ABDDCD78268C9 /* HJTaskDemoCustom.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; includeInIndex = 0; path = HJTaskDemoCustom.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A835AFC8BCB2D3E5318DD5C0 /* ExtensionTestViewController.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = ExtensionTestViewController.m; sourceTree = "<group>"; };
+		AADDC4BD1E7066D334C16672 /* Pods_HJTaskDemoAction.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_HJTaskDemoAction.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		AB25E254ADE6E93701BA933A /* DemoTask.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = DemoTask.m; sourceTree = "<group>"; };
 		AE58765A66930CA3135749FA /* Pods_HJTaskDemo.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_HJTaskDemo.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		B7E6D81BBF488142CFB7724B /* ExtensionTestViewController.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = ExtensionTestViewController.h; sourceTree = "<group>"; };
+		BA10810EBAF0C9BB40A61BB4 /* NotificationViewController.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = NotificationViewController.m; sourceTree = "<group>"; };
+		BFDCCF64ADEFA95DF9691E80 /* HJTaskDemoAction.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HJTaskDemoAction.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BFF6B7AA42F635872F7F4CFA /* Pods-HJTaskDemoNotification.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-HJTaskDemoNotification.debug.xcconfig"; path = "Target Support Files/Pods-HJTaskDemoNotification/Pods-HJTaskDemoNotification.debug.xcconfig"; sourceTree = "<group>"; };
+		C3BCD429CDF6B545CA686DF8 /* Pods-HJTaskDemoCustom.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-HJTaskDemoCustom.debug.xcconfig"; path = "Target Support Files/Pods-HJTaskDemoCustom/Pods-HJTaskDemoCustom.debug.xcconfig"; sourceTree = "<group>"; };
+		C3C9B96F0B9CC3B8762A2677 /* CustomExtensionService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CustomExtensionService.swift; sourceTree = "<group>"; };
+		CAA2F238E7F10C733DB4CC9C /* CustomExtension.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CustomExtension.swift; sourceTree = "<group>"; };
 		D64947D61C5C1A84AA9639B0 /* Pods-HJTaskDemo.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-HJTaskDemo.release.xcconfig"; path = "Target Support Files/Pods-HJTaskDemo/Pods-HJTaskDemo.release.xcconfig"; sourceTree = "<group>"; };
+		D9B98C2526602A1F76CB417B /* Pods-HJTaskDemoWidget.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-HJTaskDemoWidget.release.xcconfig"; path = "Target Support Files/Pods-HJTaskDemoWidget/Pods-HJTaskDemoWidget.release.xcconfig"; sourceTree = "<group>"; };
+		DCFA97FFFFA5A61964661505 /* Pods-HJTaskDemoAction.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-HJTaskDemoAction.release.xcconfig"; path = "Target Support Files/Pods-HJTaskDemoAction/Pods-HJTaskDemoAction.release.xcconfig"; sourceTree = "<group>"; };
+		DD531C08884AF6B92A9414A5 /* HJTaskDemoNotification.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HJTaskDemoNotification.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		E61DC745ABC9D9C9DAE9807D /* TaskWidget.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TaskWidget.swift; sourceTree = "<group>"; };
+		EA69BE715256A80BDB0E048F /* Pods-HJTaskDemoNotification.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-HJTaskDemoNotification.release.xcconfig"; path = "Target Support Files/Pods-HJTaskDemoNotification/Pods-HJTaskDemoNotification.release.xcconfig"; sourceTree = "<group>"; };
+		EE799A23C4342596DA4AD400 /* Pods_HJTaskDemoNotification.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_HJTaskDemoNotification.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		FDD08E9A203B812F684CE818 /* ActionRequestHandler.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = ActionRequestHandler.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		40F1908B7EBFD59E3A84E77D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				25F61906FC4BE3C3D782A139 /* Pods_HJTaskDemoNotification.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		551CE86225A463C60054ACBD /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				E23A6838BD823E7BAAF43B7B /* Pods_HJTaskDemo.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		878C6C8E48A0FCA1150B366F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				089DBAB7E4674463C9B2094A /* Pods_HJTaskDemoAction.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A5162EA78DD680109B8E17F7 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AACD1D85FA03E6DEB1D2AF5B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BDAD825A5E143922628A9067 /* Pods_HJTaskDemoWidget.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		ECF8CE3936BB7EC48B3456C3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				34A01520F2A3E5C8CBEB7C28 /* Pods_HJTaskDemoCustom.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -52,8 +219,25 @@
 			children = (
 				4A4D98703077AA617E298258 /* Pods-HJTaskDemo.debug.xcconfig */,
 				D64947D61C5C1A84AA9639B0 /* Pods-HJTaskDemo.release.xcconfig */,
+				DCFA97FFFFA5A61964661505 /* Pods-HJTaskDemoAction.release.xcconfig */,
+				3795CAEF95DD6BE1651CDF61 /* Pods-HJTaskDemoAction.debug.xcconfig */,
+				19328BE2DF2C63BCF9FBD4F5 /* Pods-HJTaskDemoCustom.release.xcconfig */,
+				C3BCD429CDF6B545CA686DF8 /* Pods-HJTaskDemoCustom.debug.xcconfig */,
+				EA69BE715256A80BDB0E048F /* Pods-HJTaskDemoNotification.release.xcconfig */,
+				BFF6B7AA42F635872F7F4CFA /* Pods-HJTaskDemoNotification.debug.xcconfig */,
+				D9B98C2526602A1F76CB417B /* Pods-HJTaskDemoWidget.release.xcconfig */,
+				A368F4220099866C6BC5DDF3 /* Pods-HJTaskDemoWidget.debug.xcconfig */,
 			);
 			path = Pods;
+			sourceTree = "<group>";
+		};
+		4742C9F5C183857B8A8C8BEA /* HJTaskDemoUITests */ = {
+			isa = PBXGroup;
+			children = (
+				719BBCD573709C4B999AD290 /* ExtensionUITests.swift */,
+			);
+			name = HJTaskDemoUITests;
+			path = HJTaskDemoUITests;
 			sourceTree = "<group>";
 		};
 		551CE85C25A463C60054ACBD = {
@@ -63,6 +247,11 @@
 				551CE86625A463C60054ACBD /* Products */,
 				2054D5B242F425EA3F0BB2DE /* Pods */,
 				A52AC6B705D343BC6D2E367C /* Frameworks */,
+				C18E4D8A33D0686706606CFF /* HJTaskDemoAction */,
+				9078390AA8CD25A49E1725A6 /* HJTaskDemoCustom */,
+				E8C92466F7598324946A4C8E /* HJTaskDemoWidget */,
+				916514A18612DC213EEE45A4 /* HJTaskDemoNotification */,
+				4742C9F5C183857B8A8C8BEA /* HJTaskDemoUITests */,
 			);
 			sourceTree = "<group>";
 		};
@@ -70,6 +259,11 @@
 			isa = PBXGroup;
 			children = (
 				551CE86525A463C60054ACBD /* HJTaskDemo.app */,
+				BFDCCF64ADEFA95DF9691E80 /* HJTaskDemoAction.appex */,
+				A5745F67230ABDDCD78268C9 /* HJTaskDemoCustom.appex */,
+				8B39EA4410DFD253DAC67730 /* HJTaskDemoWidget.appex */,
+				DD531C08884AF6B92A9414A5 /* HJTaskDemoNotification.appex */,
+				0C86B296D5DC6946FEB66222 /* HJTaskDemoUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -83,26 +277,107 @@
 				5A0C0E0229D0000100C0FFEE /* SceneDelegate.m */,
 				551CE86E25A463C70054ACBD /* ViewController.h */,
 				551CE86F25A463C70054ACBD /* ViewController.m */,
-				551CE87125A463C70054ACBD /* Main.storyboard */,
 				551CE87425A463C80054ACBD /* Assets.xcassets */,
 				551CE87625A463C80054ACBD /* LaunchScreen.storyboard */,
 				551CE87925A463C80054ACBD /* Info.plist */,
 				551CE87A25A463C80054ACBD /* main.m */,
+				105D7230521A36E1B9F94FA6 /* DemoTask.h */,
+				AB25E254ADE6E93701BA933A /* DemoTask.m */,
+				321794DE8C093B93B1BB9FA5 /* ExtensionTest.h */,
+				9989C47F6499E8F8516A5DB9 /* ExtensionTest.m */,
+				B7E6D81BBF488142CFB7724B /* ExtensionTestViewController.h */,
+				A835AFC8BCB2D3E5318DD5C0 /* ExtensionTestViewController.m */,
+				8622F2BB34B919426C462F2E /* ExtensionLauncher.swift */,
+				58AF98CDF2AB355E17A43950 /* HJTaskDemo-Bridging-Header.h */,
+				7D8B765353BCBC433CACF435 /* HJTaskDemo.entitlements */,
 			);
 			path = HJTaskDemo;
+			sourceTree = "<group>";
+		};
+		9078390AA8CD25A49E1725A6 /* HJTaskDemoCustom */ = {
+			isa = PBXGroup;
+			children = (
+				CAA2F238E7F10C733DB4CC9C /* CustomExtension.swift */,
+				C3C9B96F0B9CC3B8762A2677 /* CustomExtensionService.swift */,
+				8BAD01B6C2D1732ABB1CAA72 /* Info.plist */,
+			);
+			name = HJTaskDemoCustom;
+			path = HJTaskDemoCustom;
+			sourceTree = "<group>";
+		};
+		916514A18612DC213EEE45A4 /* HJTaskDemoNotification */ = {
+			isa = PBXGroup;
+			children = (
+				89D2B6A0D2112C7260EDE170 /* NotificationViewController.h */,
+				BA10810EBAF0C9BB40A61BB4 /* NotificationViewController.m */,
+				8143FBB2B1723319E1A76D6C /* Info.plist */,
+			);
+			name = HJTaskDemoNotification;
+			path = HJTaskDemoNotification;
 			sourceTree = "<group>";
 		};
 		A52AC6B705D343BC6D2E367C /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
 				AE58765A66930CA3135749FA /* Pods_HJTaskDemo.framework */,
+				DE23AAA39402B41FA1A9396E /* iOS */,
+				AADDC4BD1E7066D334C16672 /* Pods_HJTaskDemoAction.framework */,
+				19C56C1EAAD77F6D6809DC9C /* Pods_HJTaskDemoCustom.framework */,
+				EE799A23C4342596DA4AD400 /* Pods_HJTaskDemoNotification.framework */,
+				18D48A3B80664733C3E8DFC3 /* Pods_HJTaskDemoWidget.framework */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		C18E4D8A33D0686706606CFF /* HJTaskDemoAction */ = {
+			isa = PBXGroup;
+			children = (
+				0EDCAC939D0883AEEC837E96 /* ActionRequestHandler.h */,
+				FDD08E9A203B812F684CE818 /* ActionRequestHandler.m */,
+				69E93356FBAFCEC555AAA049 /* Info.plist */,
+			);
+			name = HJTaskDemoAction;
+			path = HJTaskDemoAction;
+			sourceTree = "<group>";
+		};
+		DE23AAA39402B41FA1A9396E /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+		E8C92466F7598324946A4C8E /* HJTaskDemoWidget */ = {
+			isa = PBXGroup;
+			children = (
+				E61DC745ABC9D9C9DAE9807D /* TaskWidget.swift */,
+				0AE8059C257FD017ABC2ACA7 /* Info.plist */,
+			);
+			name = HJTaskDemoWidget;
+			path = HJTaskDemoWidget;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		1608FEF74A6F43204884DAAA /* HJTaskDemoAction */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EE62C623E923658D8F4D9023 /* Build configuration list for PBXNativeTarget "HJTaskDemoAction" */;
+			buildPhases = (
+				FAA4765D9555177FC1B19B25 /* [CP] Check Pods Manifest.lock */,
+				41C049D9121E4D8BAC9EEAA9 /* Sources */,
+				878C6C8E48A0FCA1150B366F /* Frameworks */,
+				4A72B36E12DFBD282326E117 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HJTaskDemoAction;
+			productName = HJTaskDemoAction;
+			productReference = BFDCCF64ADEFA95DF9691E80 /* HJTaskDemoAction.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		551CE86425A463C60054ACBD /* HJTaskDemo */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 551CE87E25A463C80054ACBD /* Build configuration list for PBXNativeTarget "HJTaskDemo" */;
@@ -112,15 +387,93 @@
 				551CE86225A463C60054ACBD /* Frameworks */,
 				551CE86325A463C60054ACBD /* Resources */,
 				84993F723007EFA91F9118AF /* [CP] Embed Pods Frameworks */,
+				BAA475BF6BA92E6AB550C756 /* Embed Foundation Extensions */,
+				3FF525DEE9D65B89224E5098 /* Embed ExtensionKit Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				FD5B05BA87012C43B4A472C6 /* PBXTargetDependency */,
+				83BC6EB74EEE972FD2C79DB5 /* PBXTargetDependency */,
+				ED3ADF3AA2EDDC43FE522B28 /* PBXTargetDependency */,
+				86B5BF83E08233323B89F16B /* PBXTargetDependency */,
 			);
 			name = HJTaskDemo;
 			productName = HJTaskDemo;
 			productReference = 551CE86525A463C60054ACBD /* HJTaskDemo.app */;
 			productType = "com.apple.product-type.application";
+		};
+		6026960A7F22ABE55D993417 /* HJTaskDemoNotification */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E339B46A56DE70EF4C24F181 /* Build configuration list for PBXNativeTarget "HJTaskDemoNotification" */;
+			buildPhases = (
+				04A4F8DF6772D6FFBD337E18 /* [CP] Check Pods Manifest.lock */,
+				FDC29657D234AB0DBC426258 /* Sources */,
+				40F1908B7EBFD59E3A84E77D /* Frameworks */,
+				B4E67F9E6B9BB0F1CB5DA5B9 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HJTaskDemoNotification;
+			productName = HJTaskDemoNotification;
+			productReference = DD531C08884AF6B92A9414A5 /* HJTaskDemoNotification.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		B200567076C1036C800EFA2D /* HJTaskDemoUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F760257DBC5B40B036888AA7 /* Build configuration list for PBXNativeTarget "HJTaskDemoUITests" */;
+			buildPhases = (
+				CEDF7A7586E01582C6632E02 /* Sources */,
+				A5162EA78DD680109B8E17F7 /* Frameworks */,
+				2581FE83C2691516501AAA44 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5A86348786845A9EDD87D058 /* PBXTargetDependency */,
+			);
+			name = HJTaskDemoUITests;
+			productName = HJTaskDemoUITests;
+			productReference = 0C86B296D5DC6946FEB66222 /* HJTaskDemoUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		C482F5F0D2FE827E72855367 /* HJTaskDemoWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 97586C166E196E984E6123D1 /* Build configuration list for PBXNativeTarget "HJTaskDemoWidget" */;
+			buildPhases = (
+				48780E02F69B957EFD7E67EF /* [CP] Check Pods Manifest.lock */,
+				E9360D24EE7A78C8E54E4369 /* Sources */,
+				AACD1D85FA03E6DEB1D2AF5B /* Frameworks */,
+				D6E406AF390FBACA343E8192 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HJTaskDemoWidget;
+			productName = HJTaskDemoWidget;
+			productReference = 8B39EA4410DFD253DAC67730 /* HJTaskDemoWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		E9FB4597847F866C5C0F3A29 /* HJTaskDemoCustom */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AD0B01BA6B281A4D380B3787 /* Build configuration list for PBXNativeTarget "HJTaskDemoCustom" */;
+			buildPhases = (
+				930D262D708CD22BD99F2BF1 /* [CP] Check Pods Manifest.lock */,
+				22C03D311ACB968DB69848E5 /* Sources */,
+				ECF8CE3936BB7EC48B3456C3 /* Frameworks */,
+				1730B1C751B0BFFB20202312 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HJTaskDemoCustom;
+			productName = HJTaskDemoCustom;
+			productReference = A5745F67230ABDDCD78268C9 /* HJTaskDemoCustom.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -132,6 +485,9 @@
 				TargetAttributes = {
 					551CE86425A463C60054ACBD = {
 						CreatedOnToolsVersion = 12.3;
+					};
+					B200567076C1036C800EFA2D = {
+						TestTargetID = 551CE86425A463C60054ACBD;
 					};
 				};
 			};
@@ -149,24 +505,107 @@
 			projectRoot = "";
 			targets = (
 				551CE86425A463C60054ACBD /* HJTaskDemo */,
+				1608FEF74A6F43204884DAAA /* HJTaskDemoAction */,
+				E9FB4597847F866C5C0F3A29 /* HJTaskDemoCustom */,
+				C482F5F0D2FE827E72855367 /* HJTaskDemoWidget */,
+				6026960A7F22ABE55D993417 /* HJTaskDemoNotification */,
+				B200567076C1036C800EFA2D /* HJTaskDemoUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		1730B1C751B0BFFB20202312 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2581FE83C2691516501AAA44 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4A72B36E12DFBD282326E117 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		551CE86325A463C60054ACBD /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				551CE87825A463C80054ACBD /* LaunchScreen.storyboard in Resources */,
 				551CE87525A463C80054ACBD /* Assets.xcassets in Resources */,
-				551CE87325A463C70054ACBD /* Main.storyboard in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B4E67F9E6B9BB0F1CB5DA5B9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D6E406AF390FBACA343E8192 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		04A4F8DF6772D6FFBD337E18 /* [CP] Check Pods Manifest.lock */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
+			);
+			name = "[CP] Check Pods Manifest.lock";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Pods-HJTaskDemoNotification-checkManifestLockResult.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			showEnvVarsInLog = 0;
+		};
+		48780E02F69B957EFD7E67EF /* [CP] Check Pods Manifest.lock */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
+			);
+			name = "[CP] Check Pods Manifest.lock";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Pods-HJTaskDemoWidget-checkManifestLockResult.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			showEnvVarsInLog = 0;
+		};
 		84993F723007EFA91F9118AF /* [CP] Embed Pods Frameworks */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
@@ -182,6 +621,28 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-HJTaskDemo/Pods-HJTaskDemo-frameworks.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
+		930D262D708CD22BD99F2BF1 /* [CP] Check Pods Manifest.lock */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
+			);
+			name = "[CP] Check Pods Manifest.lock";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Pods-HJTaskDemoCustom-checkManifestLockResult.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
 			showEnvVarsInLog = 0;
 		};
 		C5CCA39F8DA52F52DF1D2358 /* [CP] Check Pods Manifest.lock */ = {
@@ -206,9 +667,52 @@
 			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
 			showEnvVarsInLog = 0;
 		};
+		FAA4765D9555177FC1B19B25 /* [CP] Check Pods Manifest.lock */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
+			);
+			name = "[CP] Check Pods Manifest.lock";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Pods-HJTaskDemoAction-checkManifestLockResult.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			showEnvVarsInLog = 0;
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		22C03D311ACB968DB69848E5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6671CFBEE21B41373A8023CD /* CustomExtension.swift in Sources */,
+				1F800E4E1F52F23D69A35A04 /* CustomExtensionService.swift in Sources */,
+				4FA8DD501D57B0062BB17C4F /* DemoTask.m in Sources */,
+				C568D71CD3D3C6413533932E /* ExtensionTest.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		41C049D9121E4D8BAC9EEAA9 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1A172E63C1838BDC1E415E93 /* ActionRequestHandler.m in Sources */,
+				58F8B09F5B785F21BC30BF2C /* DemoTask.m in Sources */,
+				40E7F183D187C6D5C8ED74CB /* ExtensionTest.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		551CE86125A463C60054ACBD /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -217,20 +721,78 @@
 				551CE86A25A463C70054ACBD /* AppDelegate.m in Sources */,
 				5A0C0E0329D0000100C0FFEE /* SceneDelegate.m in Sources */,
 				551CE87B25A463C80054ACBD /* main.m in Sources */,
+				A423E7AD35B7CB9974EED266 /* DemoTask.m in Sources */,
+				E704F09372D91DB72680B96F /* ExtensionTest.m in Sources */,
+				44B7CCB592A55DF50DE062BD /* ExtensionTestViewController.m in Sources */,
+				455B23E1C03FF9820D55B123 /* ExtensionLauncher.swift in Sources */,
+				7C679B473A25B9B36891B3DD /* CustomExtensionService.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CEDF7A7586E01582C6632E02 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0243D7C0D14A6E9616DA0195 /* ExtensionUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E9360D24EE7A78C8E54E4369 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F8B32157587BC12B5EDB4726 /* TaskWidget.swift in Sources */,
+				44D0EF1D52C5BAFB20C2E1A7 /* DemoTask.m in Sources */,
+				39B0455DDBCDA2D42275C755 /* ExtensionTest.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FDC29657D234AB0DBC426258 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				60B1D7E914A39251F873A257 /* NotificationViewController.m in Sources */,
+				82BCC7C835B9BD5639BFFE35 /* DemoTask.m in Sources */,
+				7A4EAEC818ADA3646560C799 /* ExtensionTest.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
-/* Begin PBXVariantGroup section */
-		551CE87125A463C70054ACBD /* Main.storyboard */ = {
-			isa = PBXVariantGroup;
-			children = (
-				551CE87225A463C70054ACBD /* Base */,
-			);
-			name = Main.storyboard;
-			sourceTree = "<group>";
+/* Begin PBXTargetDependency section */
+		5A86348786845A9EDD87D058 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = HJTaskDemo;
+			target = 551CE86425A463C60054ACBD /* HJTaskDemo */;
+			targetProxy = FE9C6A33D187D05C3FAD4EF2 /* PBXContainerItemProxy */;
 		};
+		83BC6EB74EEE972FD2C79DB5 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = HJTaskDemoCustom;
+			target = E9FB4597847F866C5C0F3A29 /* HJTaskDemoCustom */;
+			targetProxy = D5AEF9404E273EBAC1B9ED50 /* PBXContainerItemProxy */;
+		};
+		86B5BF83E08233323B89F16B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = HJTaskDemoNotification;
+			target = 6026960A7F22ABE55D993417 /* HJTaskDemoNotification */;
+			targetProxy = E809D175955AA62511F5DFE7 /* PBXContainerItemProxy */;
+		};
+		ED3ADF3AA2EDDC43FE522B28 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = HJTaskDemoWidget;
+			target = C482F5F0D2FE827E72855367 /* HJTaskDemoWidget */;
+			targetProxy = DC10267086B80AC5473ADECE /* PBXContainerItemProxy */;
+		};
+		FD5B05BA87012C43B4A472C6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = HJTaskDemoAction;
+			target = 1608FEF74A6F43204884DAAA /* HJTaskDemoAction */;
+			targetProxy = 0C176FA00EE23377C8F9D209 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin PBXVariantGroup section */
 		551CE87625A463C80054ACBD /* LaunchScreen.storyboard */ = {
 			isa = PBXVariantGroup;
 			children = (
@@ -242,6 +804,93 @@
 /* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
+		1BD5449426DF6ABE634FF794 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A368F4220099866C6BC5DDF3 /* Pods-HJTaskDemoWidget.debug.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = HJTaskDemo/HJTaskDemo.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = LJS52UBL9T;
+				INFOPLIST_FILE = HJTaskDemoWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = navy.HJTaskDemo.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "HJTaskDemo/HJTaskDemo-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				USER_HEADER_SEARCH_PATHS = "$(SRCROOT)/HJTaskDemo";
+			};
+			name = Debug;
+		};
+		1CD7EE1F6E82D3C725103ED8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = DCFA97FFFFA5A61964661505 /* Pods-HJTaskDemoAction.release.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = HJTaskDemo/HJTaskDemo.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = LJS52UBL9T;
+				INFOPLIST_FILE = HJTaskDemoAction/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = navy.HJTaskDemo.action;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				USER_HEADER_SEARCH_PATHS = "$(SRCROOT)/HJTaskDemo";
+			};
+			name = Release;
+		};
+		4BFC473D94B740BB12840BA0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 19328BE2DF2C63BCF9FBD4F5 /* Pods-HJTaskDemoCustom.release.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = HJTaskDemo/HJTaskDemo.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = LJS52UBL9T;
+				INFOPLIST_FILE = HJTaskDemoCustom/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = navy.HJTaskDemo.custom;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "HJTaskDemo/HJTaskDemo-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				USER_HEADER_SEARCH_PATHS = "$(SRCROOT)/HJTaskDemo";
+			};
+			name = Release;
+		};
+		4D363B436421584615573A70 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = LJS52UBL9T;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = navy.HJTaskDemoUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = HJTaskDemo;
+			};
+			name = Release;
+		};
 		551CE87C25A463C80054ACBD /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -298,6 +947,7 @@
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
 			name = Debug;
 		};
@@ -360,8 +1010,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = HJTaskDemo/HJTaskDemo.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = LJS52UBL9T;
+				EX_ENABLE_EXTENSION_POINT_GENERATION = YES;
 				INFOPLIST_FILE = HJTaskDemo/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -370,6 +1023,8 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = navy.HJTaskDemo;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = "HJTaskDemo/HJTaskDemo-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
@@ -380,8 +1035,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = HJTaskDemo/HJTaskDemo.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = LJS52UBL9T;
+				EX_ENABLE_EXTENSION_POINT_GENERATION = YES;
 				INFOPLIST_FILE = HJTaskDemo/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -390,9 +1048,152 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = navy.HJTaskDemo;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = "HJTaskDemo/HJTaskDemo-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
+		};
+		5AD040B30C2D63E460D4FD7D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = C3BCD429CDF6B545CA686DF8 /* Pods-HJTaskDemoCustom.debug.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = HJTaskDemo/HJTaskDemo.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = LJS52UBL9T;
+				INFOPLIST_FILE = HJTaskDemoCustom/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = navy.HJTaskDemo.custom;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "HJTaskDemo/HJTaskDemo-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				USER_HEADER_SEARCH_PATHS = "$(SRCROOT)/HJTaskDemo";
+			};
+			name = Debug;
+		};
+		A650A5A26233751D2C08CD30 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = D9B98C2526602A1F76CB417B /* Pods-HJTaskDemoWidget.release.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = HJTaskDemo/HJTaskDemo.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = LJS52UBL9T;
+				INFOPLIST_FILE = HJTaskDemoWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = navy.HJTaskDemo.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "HJTaskDemo/HJTaskDemo-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				USER_HEADER_SEARCH_PATHS = "$(SRCROOT)/HJTaskDemo";
+			};
+			name = Release;
+		};
+		E63E4C9416762E2237A53E8E /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = EA69BE715256A80BDB0E048F /* Pods-HJTaskDemoNotification.release.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = HJTaskDemo/HJTaskDemo.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = LJS52UBL9T;
+				INFOPLIST_FILE = HJTaskDemoNotification/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-needed_framework,UserNotificationsUI",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = navy.HJTaskDemo.notification;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				USER_HEADER_SEARCH_PATHS = "$(SRCROOT)/HJTaskDemo";
+			};
+			name = Release;
+		};
+		E6822AF99FA278F2EA3996B1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 3795CAEF95DD6BE1651CDF61 /* Pods-HJTaskDemoAction.debug.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = HJTaskDemo/HJTaskDemo.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = LJS52UBL9T;
+				INFOPLIST_FILE = HJTaskDemoAction/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = navy.HJTaskDemo.action;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				USER_HEADER_SEARCH_PATHS = "$(SRCROOT)/HJTaskDemo";
+			};
+			name = Debug;
+		};
+		E9B0319F7DBA32ECCCA35859 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = BFF6B7AA42F635872F7F4CFA /* Pods-HJTaskDemoNotification.debug.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = HJTaskDemo/HJTaskDemo.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = LJS52UBL9T;
+				INFOPLIST_FILE = HJTaskDemoNotification/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-needed_framework,UserNotificationsUI",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = navy.HJTaskDemo.notification;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				USER_HEADER_SEARCH_PATHS = "$(SRCROOT)/HJTaskDemo";
+			};
+			name = Debug;
+		};
+		EC649740879AFCDDE8D4822B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = LJS52UBL9T;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = navy.HJTaskDemoUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = HJTaskDemo;
+			};
+			name = Debug;
 		};
 /* End XCBuildConfiguration section */
 
@@ -411,6 +1212,51 @@
 			buildConfigurations = (
 				551CE87F25A463C80054ACBD /* Debug */,
 				551CE88025A463C80054ACBD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		97586C166E196E984E6123D1 /* Build configuration list for PBXNativeTarget "HJTaskDemoWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A650A5A26233751D2C08CD30 /* Release */,
+				1BD5449426DF6ABE634FF794 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AD0B01BA6B281A4D380B3787 /* Build configuration list for PBXNativeTarget "HJTaskDemoCustom" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4BFC473D94B740BB12840BA0 /* Release */,
+				5AD040B30C2D63E460D4FD7D /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E339B46A56DE70EF4C24F181 /* Build configuration list for PBXNativeTarget "HJTaskDemoNotification" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E63E4C9416762E2237A53E8E /* Release */,
+				E9B0319F7DBA32ECCCA35859 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		EE62C623E923658D8F4D9023 /* Build configuration list for PBXNativeTarget "HJTaskDemoAction" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1CD7EE1F6E82D3C725103ED8 /* Release */,
+				E6822AF99FA278F2EA3996B1 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F760257DBC5B40B036888AA7 /* Build configuration list for PBXNativeTarget "HJTaskDemoUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4D363B436421584615573A70 /* Release */,
+				EC649740879AFCDDE8D4822B /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

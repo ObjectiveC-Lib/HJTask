@@ -10,3 +10,12 @@ target 'HJTaskDemo' do
   pod 'HJTask', :path => '../'
 
 end
+
+# The extensions: HJTask in an app extension
+%w[HJTaskDemoAction HJTaskDemoCustom HJTaskDemoWidget HJTaskDemoNotification].each do |name|
+  target name do
+    use_frameworks!
+
+    pod 'HJTask', :path => '../'
+  end
+end

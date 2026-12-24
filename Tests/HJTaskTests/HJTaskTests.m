@@ -1556,6 +1556,13 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
 }
 
+/// The last scheduled starts, which find no task to start, can be late on a busy machine.
+- (void)verifyOperationQueueDrains {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:HJTestTimeout];
+    while (self.operationCount > 0 && deadline.timeIntervalSinceNow > 0) [self pause];
+    XCTAssertEqual(self.operationCount, 0u);
+}
+
 /// Submissions and cancels from many threads: never over the limit, and every task completes.
 - (void)testConcurrentSubmitAndCancelKeepsLimit {
     const int count = 2000, limit = 4;
@@ -1585,7 +1592,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     XCTAssertEqual(overLimit, 0);
     XCTAssertEqual(manager.taskCount, 0u);
     [self pause];
-    XCTAssertEqual(self.operationCount, 0u);
+    [self verifyOperationQueueDrains];
 }
 
 /// The thread that submits the replacement stops after it is published, before the older task is told
@@ -2291,7 +2298,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     [self pause];
     XCTAssertEqual([self countOf:@"waiting"], 0u);
     XCTAssertEqual([self countOf:@"running"], 0u);
-    XCTAssertEqual(self.operationCount, 0u);
+    [self verifyOperationQueueDrains];
 }
 
 /// A task that ended is released although its completion still waits for the callback queue.
@@ -2558,6 +2565,23 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
 
 #pragma mark - Background task
 
+/// Run a hook on the first read during expiration, not on later startup reads.
+@interface HJExpirationProbeTask : HJHookTask
+@property (atomic, copy) dispatch_block_t onInspection;
+@end
+
+@implementation HJExpirationProbeTask
+- (BOOL)taskAllowBackground {
+    dispatch_block_t hook = nil;
+    @synchronized (self) {
+        hook = self.onInspection;
+        self.onInspection = nil;
+    }
+    if (hook) hook();
+    return YES;
+}
+@end
+
 /// Stands in for UIApplication, which a test bundle without a host app does not have.
 @interface HJFakeApplication : NSObject
 @property (atomic, copy) void (^onBegin)(void);
@@ -2565,6 +2589,7 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
 @property (atomic, copy) void (^expirationHandler)(void);
 @property (atomic) NSInteger beginCount;
 @property (atomic) NSInteger endCount;
+@property (atomic) UIApplicationState applicationState;
 @end
 
 @implementation HJFakeApplication
@@ -2851,6 +2876,829 @@ static dispatch_block_t HJReplaceMethod(Class cls, SEL selector, id (^makeBlock)
     [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
     XCTAssertEqual(self.app.beginCount, 0);
     XCTAssertEqual(self.app.endCount, 0);
+}
+
+#pragma mark Tasks waiting when the time is up
+
+/// Submits a task that ends as soon as it starts, and records its key in `starts`.
+- (HJHookTask *)submit:(NSString *)key background:(BOOL)background to:(HJTaskManager *)manager
+                starts:(NSMutableArray<NSString *> *)starts completion:(HJTaskCompletionBlock)completion {
+    HJHookTask *task = [HJHookTask new];
+    task.taskKey = key;
+    task.taskAllowBackground = background;
+    task.onStart = ^(HJHookTask *runningTask) {
+        @synchronized (starts) { [starts addObject:key]; }
+        runningTask.taskCompletion(key, nil);
+    };
+    [manager runTask:task progress:nil completion:completion];
+    return task;
+}
+
+- (HJTaskCompletionBlock)fulfill:(XCTestExpectation *)expectation stage:(HJTaskStage)expected {
+    return ^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, expected, @"%@", key);
+        [expectation fulfill];
+    };
+}
+
+/// Runs a background task that holds the only slot, until its time is up in the background.
+- (void)occupySlotThen:(dispatch_block_t)submitWaiting {
+    self.manager.maxConcurrentTaskCount = 1;
+    self.app.applicationState = UIApplicationStateBackground;
+    XCTestExpectation *started = [self expectationWithDescription:@"started"];
+    XCTestExpectation *cancelled = [self expectationWithDescription:@"cancelled"];
+    HJHookTask *running = [self backgroundTask];
+    running.onStart = ^(HJHookTask *task) { [started fulfill]; };
+    [self.manager runTask:running progress:nil completion:[self fulfill:cancelled stage:HJTaskStageCancelled]];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
+    submitWaiting();
+    self.app.expirationHandler();
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
+}
+
+- (void)enterForeground {
+    self.app.applicationState = UIApplicationStateInactive;
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillEnterForegroundNotification object:nil];
+}
+
+- (void)testExpirationHoldsWaitingBackgroundTasksUntilForeground {
+    NSMutableArray<NSString *> *starts = [NSMutableArray array];
+    XCTestExpectation *others = [self expectationWithDescription:@"the other tasks run"];
+    others.expectedFulfillmentCount = 2;
+    XCTestExpectation *held = [self expectationWithDescription:@"held tasks run"];
+    held.expectedFulfillmentCount = 2;
+    [self occupySlotThen:^{
+        [self submit:@"held 1" background:YES to:self.manager starts:starts completion:[self fulfill:held stage:HJTaskStageFinished]];
+        [self submit:@"plain" background:NO to:self.manager starts:starts completion:[self fulfill:others stage:HJTaskStageFinished]];
+        [self submit:@"held 2" background:YES to:self.manager starts:starts completion:[self fulfill:held stage:HJTaskStageFinished]];
+    }];
+    // Submitted later, for example when the app is woken in the background: not held.
+    [self submit:@"later" background:YES to:self.manager starts:starts completion:[self fulfill:others stage:HJTaskStageFinished]];
+    [self waitForExpectations:@[others] timeout:HJTestTimeout];
+    XCTAssertEqualObjects(starts, (@[@"plain", @"later"]));
+    XCTAssertEqual(self.manager.taskCount, 2u);
+    XCTAssertTrue([self.manager containsTaskWithKey:@"held 1"]);
+    [self enterForeground];
+    [self waitForExpectations:@[held] timeout:HJTestTimeout];
+    XCTAssertEqualObjects(starts, (@[@"plain", @"later", @"held 1", @"held 2"]));
+    XCTAssertEqual(self.manager.taskCount, 0u);
+}
+
+- (void)testExpirationClaimsRunningTaskBeforeReadingWaitingTasks {
+    self.manager.maxConcurrentTaskCount = 1;
+    self.app.applicationState = UIApplicationStateBackground;
+    XCTestExpectation *started = [self expectationWithDescription:@"running"];
+    XCTestExpectation *cancelled = [self expectationWithDescription:@"expired"];
+    XCTestExpectation *resumed = [self expectationWithDescription:@"resumed"];
+    HJHookTask *running = [self backgroundTask];
+    running.onStart = ^(HJHookTask *task) { [started fulfill]; };
+    NSString *key = [self.manager runTask:running progress:nil completion:[self fulfill:cancelled stage:HJTaskStageCancelled]];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
+
+    HJTaskCompletionHandler finish = running.taskCompletion;
+    HJTaskOperation *operation = [self.manager valueForKey:@"operations"][key];
+    dispatch_queue_t queue = [operation valueForKey:@"taskQueue"];
+    HJExpirationProbeTask *waiting = [HJExpirationProbeTask new];
+    waiting.onInspection = ^{
+        finish(@"too late", nil);
+        dispatch_sync(queue, ^{});  // drain any normal completion before expiration proceeds
+    };
+    waiting.onStart = ^(HJHookTask *task) { task.taskCompletion(nil, nil); };
+    [self.manager runTask:waiting progress:nil completion:[self fulfill:resumed stage:HJTaskStageFinished]];
+    self.app.expirationHandler();
+    XCTAssertNil(waiting.onInspection);
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
+    XCTAssertEqual(self.manager.taskCount, 1u);
+    [self enterForeground];
+    [self waitForExpectations:@[resumed] timeout:HJTestTimeout];
+}
+
+- (void)testSlotFreedDuringExpirationCannotStartBackgroundTask {
+    HJSlotTestManager *manager = [HJSlotTestManager new];
+    manager.maxConcurrentTaskCount = 3;
+    self.app.applicationState = UIApplicationStateBackground;
+    XCTestExpectation *ready = [self expectationWithDescription:@"two running and one reserved"];
+    ready.expectedFulfillmentCount = 3;
+    XCTestExpectation *expired = [self expectationWithDescription:@"expired"];
+    XCTestExpectation *resumed = [self expectationWithDescription:@"resumed"];
+    dispatch_semaphore_t proceed = dispatch_semaphore_create(0);
+    dispatch_semaphore_t checked = dispatch_semaphore_create(0);
+    manager.beforeCheck = ^(NSString *key) {
+        [ready fulfill];
+        dispatch_semaphore_wait(proceed, HJTestDeadline());
+    };
+    manager.afterWithdrawal = ^(NSString *key) { dispatch_semaphore_signal(checked); };
+    HJHookTask *running = [self backgroundTask];
+    running.onStart = ^(HJHookTask *task) { [ready fulfill]; };
+    [manager runTask:running progress:nil completion:[self fulfill:expired stage:HJTaskStageCancelled]];
+    HJHookTask *other = [HJHookTask new];
+    other.onStart = ^(HJHookTask *task) { [ready fulfill]; };
+    NSString *key = [manager runTask:other progress:nil completion:nil];
+    HJExpirationProbeTask *waiting = [HJExpirationProbeTask new];
+    waiting.taskKey = @"B";
+    __block _Atomic BOOL foreground = NO;
+    waiting.onStart = ^(HJHookTask *task) {
+        XCTAssertTrue(foreground);
+        dispatch_semaphore_signal(checked);
+        task.taskCompletion(nil, nil);
+    };
+    [manager runTask:waiting progress:nil completion:[self fulfill:resumed stage:HJTaskStageFinished]];
+    [self waitForExpectations:@[ready] timeout:HJTestTimeout];
+    manager.maxConcurrentTaskCount = 2;
+    HJTaskOperation *operation = [manager valueForKey:@"operations"][key];
+    dispatch_queue_t queue = [operation valueForKey:@"taskQueue"];
+    waiting.onInspection = ^{
+        other.taskCompletion(nil, nil);
+        dispatch_sync(queue, ^{});
+        dispatch_semaphore_signal(proceed);
+        XCTAssertEqual(dispatch_semaphore_wait(checked, HJTestDeadline()), 0);
+    };
+    self.app.expirationHandler();
+    [self waitForExpectations:@[expired] timeout:HJTestTimeout];
+    XCTAssertEqual(manager.taskCount, 1u);
+    foreground = YES;
+    [self enterForeground];
+    [self waitForExpectations:@[resumed] timeout:HJTestTimeout];
+    XCTAssertEqual(manager.taskCount, 0u);
+}
+
+/// Runs two background tasks that take all the slots until they are cancelled and `release` is signaled
+/// for each. Returns their expiration handlers.
+- (NSArray<dispatch_block_t> *)runTwoTasksReleasedBy:(dispatch_semaphore_t)release {
+    self.manager.maxConcurrentTaskCount = 2;
+    self.app.applicationState = UIApplicationStateBackground;
+    NSMutableArray<dispatch_block_t> *handlers = [NSMutableArray array];
+    for (int i = 0; i < 2; i++) {
+        XCTestExpectation *started = [self expectationWithDescription:@"started"];
+        HJHookTask *task = [self backgroundTask];
+        task.onStart = ^(HJHookTask *runningTask) { [started fulfill]; };
+        task.onCancel = ^(HJHookTask *runningTask) { dispatch_semaphore_wait(release, HJTestDeadline()); };
+        [self.manager runTask:task progress:nil completion:nil];
+        [self waitForExpectations:@[started] timeout:HJTestTimeout];
+        [handlers addObject:self.app.expirationHandler];
+    }
+    return handlers;
+}
+
+/// UIKit calls a handler for each task. What is submitted in between is not held by the second one.
+- (void)testSecondHandlerOfAnExpirationHoldsNoLaterSubmission {
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    NSMutableArray<NSString *> *starts = [NSMutableArray array];
+    XCTestExpectation *later = [self expectationWithDescription:@"later"];
+    XCTestExpectation *held = [self expectationWithDescription:@"held"];
+    NSArray<dispatch_block_t> *handlers = [self runTwoTasksReleasedBy:release];
+    [self submit:@"held" background:YES to:self.manager starts:starts completion:[self fulfill:held stage:HJTaskStageFinished]];
+    handlers[0]();
+    [self submit:@"later" background:YES to:self.manager starts:starts completion:[self fulfill:later stage:HJTaskStageFinished]];
+    handlers[1]();
+    dispatch_semaphore_signal(release);
+    dispatch_semaphore_signal(release);
+    [self waitForExpectations:@[later] timeout:HJTestTimeout];
+    XCTAssertEqualObjects(starts, @[@"later"]);
+    [self enterForeground];
+    [self waitForExpectations:@[held] timeout:HJTestTimeout];
+}
+
+/// The app comes back between the two handlers and goes to the background again: another expiration.
+- (void)testExpirationAfterForegroundHoldsAgain {
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    NSMutableArray<NSString *> *starts = [NSMutableArray array];
+    XCTestExpectation *plain = [self expectationWithDescription:@"plain"];
+    XCTestExpectation *held = [self expectationWithDescription:@"held"];
+    NSArray<dispatch_block_t> *handlers = [self runTwoTasksReleasedBy:release];
+    handlers[0]();
+    [self enterForeground];
+    self.app.applicationState = UIApplicationStateBackground;
+    [self submit:@"held" background:YES to:self.manager starts:starts completion:[self fulfill:held stage:HJTaskStageFinished]];
+    [self submit:@"plain" background:NO to:self.manager starts:starts completion:[self fulfill:plain stage:HJTaskStageFinished]];
+    handlers[1]();
+    dispatch_semaphore_signal(release);
+    dispatch_semaphore_signal(release);
+    [self waitForExpectations:@[plain] timeout:HJTestTimeout];
+    XCTAssertEqualObjects(starts, @[@"plain"]);
+    [self enterForeground];
+    [self waitForExpectations:@[held] timeout:HJTestTimeout];
+}
+
+/// A task surviving a foreground transition expires alongside tasks granted time after the transition.
+- (void)testExpirationGroupsSurvivingAndNewTasksAfterForeground {
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    NSArray<dispatch_block_t> *oldHandlers = [self runTwoTasksReleasedBy:release];
+    oldHandlers[0]();
+    dispatch_semaphore_signal(release);
+    [self enterForeground];
+
+    XCTestExpectation *started = [self expectationWithDescription:@"new background activity started"];
+    HJHookTask *task = [self backgroundTask];
+    task.onStart = ^(HJHookTask *running) { [started fulfill]; };
+    task.onCancel = ^(HJHookTask *running) { dispatch_semaphore_wait(release, HJTestDeadline()); };
+    [self.manager runTask:task progress:nil completion:nil];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
+    dispatch_block_t newHandler = self.app.expirationHandler;
+    self.manager.maxConcurrentTaskCount = 1;
+    self.app.applicationState = UIApplicationStateBackground;
+
+    NSMutableArray<NSString *> *starts = [NSMutableArray array];
+    XCTestExpectation *later = [self expectationWithDescription:@"later submission finished"];
+    XCTestExpectation *plain = [self expectationWithDescription:@"plain task finished"];
+    oldHandlers[1]();
+    [self submit:@"later" background:YES to:self.manager starts:starts completion:[self fulfill:later stage:HJTaskStageFinished]];
+    newHandler();
+    [self submit:@"plain" background:NO to:self.manager starts:starts completion:[self fulfill:plain stage:HJTaskStageFinished]];
+    dispatch_semaphore_signal(release);
+    dispatch_semaphore_signal(release);
+    [self waitForExpectations:@[plain] timeout:HJTestTimeout];
+    @synchronized (starts) {
+        XCTAssertEqualObjects(starts, (@[@"later", @"plain"]));
+    }
+    [self enterForeground];
+    [self waitForExpectations:@[later] timeout:HJTestTimeout];
+    XCTAssertEqual(self.manager.taskCount, 0u);
+}
+
+/// A task that got its time after an expiration (the app was woken in the background) has its own.
+- (void)testTimeGrantedAfterExpirationHoldsAgain {
+    NSMutableArray<NSString *> *starts = [NSMutableArray array];
+    XCTestExpectation *held = [self expectationWithDescription:@"held"];
+    held.expectedFulfillmentCount = 2;
+    dispatch_block_t submit = ^{
+        [self submit:@"held" background:YES to:self.manager starts:starts completion:[self fulfill:held stage:HJTaskStageFinished]];
+    };
+    [self occupySlotThen:submit];
+    [self occupySlotThen:^{
+        [self submit:@"held 2" background:YES to:self.manager starts:starts completion:[self fulfill:held stage:HJTaskStageFinished]];
+    }];
+    XCTAssertEqual(self.manager.taskCount, 2u);
+    XCTAssertEqual(starts.count, 0u);
+    [self enterForeground];
+    [self waitForExpectations:@[held] timeout:HJTestTimeout];
+    XCTAssertEqualObjects(starts, (@[@"held", @"held 2"]));
+}
+
+/// The time of the first task is up while the second one asks for its own: that one runs out separately.
+- (void)testTimeAskedForDuringExpirationHoldsAgain {
+    HJFakeApplication *app = self.app;
+    app.applicationState = UIApplicationStateBackground;
+    self.manager.maxConcurrentTaskCount = 2;
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    XCTestExpectation *cancelled = [self expectationWithDescription:@"cancelled"];
+    cancelled.expectedFulfillmentCount = 2;
+    for (int i = 0; i < 2; i++) {
+        XCTestExpectation *started = [self expectationWithDescription:@"started"];
+        HJHookTask *task = [self backgroundTask];
+        task.onStart = ^(HJHookTask *runningTask) { [started fulfill]; };
+        // The first keeps its slot, so that what waits can only get the one of the second.
+        if (i == 0) task.onCancel = ^(HJHookTask *runningTask) { dispatch_semaphore_wait(release, HJTestDeadline()); };
+        [self.manager runTask:task progress:nil completion:[self fulfill:cancelled stage:HJTaskStageCancelled]];
+        [self waitForExpectations:@[started] timeout:HJTestTimeout];
+        void (^expire)(void) = app.expirationHandler;
+        app.onBegin = i == 0 ? ^{ dispatch_sync(dispatch_get_main_queue(), ^{ expire(); }); } : nil;
+    }
+    NSMutableArray<NSString *> *starts = [NSMutableArray array];
+    XCTestExpectation *plain = [self expectationWithDescription:@"plain"];
+    XCTestExpectation *held = [self expectationWithDescription:@"held"];
+    [self submit:@"held" background:YES to:self.manager starts:starts completion:[self fulfill:held stage:HJTaskStageFinished]];
+    [self submit:@"plain" background:NO to:self.manager starts:starts completion:[self fulfill:plain stage:HJTaskStageFinished]];
+    app.expirationHandler();
+    [self waitForExpectations:@[plain] timeout:HJTestTimeout];
+    XCTAssertEqualObjects(starts, @[@"plain"]);
+    dispatch_semaphore_signal(release);
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
+    [self enterForeground];
+    [self waitForExpectations:@[held] timeout:HJTestTimeout];
+    XCTAssertEqual(app.beginCount, 3);
+}
+
+/// The record of an expiration does not keep a manager.
+- (void)testExpirationDoesNotRetainManager {
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    __weak HJTaskManager *weakManager = self.manager;
+    NSArray<dispatch_block_t> *handlers = nil;
+    @autoreleasepool {
+        handlers = [self runTwoTasksReleasedBy:release];
+        handlers[0]();
+        self.manager = nil;
+    }
+    dispatch_semaphore_signal(release);
+    dispatch_semaphore_signal(release);
+    NSPredicate *released = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) { return weakManager == nil; }];
+    [self waitForExpectations:@[[self expectationForPredicate:released evaluatedWithObject:self handler:nil]] timeout:HJTestTimeout];
+    handlers[1]();
+}
+
+- (void)testExpirationOutsideBackgroundHoldsNoTask {
+    NSMutableArray<NSString *> *starts = [NSMutableArray array];
+    XCTestExpectation *done = [self expectationWithDescription:@"done"];
+    [self occupySlotThen:^{
+        self.app.applicationState = UIApplicationStateInactive;
+        [self submit:@"A" background:YES to:self.manager starts:starts completion:[self fulfill:done stage:HJTaskStageFinished]];
+    }];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
+}
+
+/// A held task can be cancelled in every way, at once, and does not start later.
+- (void)testHeldTasksCanBeCancelled {
+    NSMutableArray<NSString *> *starts = [NSMutableArray array];
+    HJTaskCancellationToken *token = [HJTaskCancellationToken new];
+    XCTestExpectation *cancelled = [self expectationWithDescription:@"cancelled"];
+    cancelled.expectedFulfillmentCount = 5;
+    HJTaskCompletionBlock completion = [self fulfill:cancelled stage:HJTaskStageCancelled];
+    XCTestExpectation *replaced = [self expectationWithDescription:@"newer task runs"];
+    __block HJHookTask *second = nil;
+    [self occupySlotThen:^{
+        [self submit:@"key" background:YES to:self.manager starts:starts completion:completion];
+        second = [self submit:@"task" background:YES to:self.manager starts:starts completion:completion];
+        HJHookTask *third = [self backgroundTask];
+        third.onStart = ^(HJHookTask *task) { XCTFail(@"started"); };
+        [self.manager runTask:third progress:nil completion:completion cancellationToken:token];
+        [self submit:@"replaced" background:YES to:self.manager starts:starts completion:completion];
+        [self submit:@"all" background:YES to:self.manager starts:starts completion:completion];
+    }];
+    [self.manager cancelWithKey:@"key"];
+    [self.manager cancelTask:second];
+    [token cancel];
+    [self submit:@"replaced" background:YES to:self.manager starts:starts completion:[self fulfill:replaced stage:HJTaskStageFinished]];
+    [self waitForExpectations:@[replaced] timeout:HJTestTimeout];
+    [self.manager cancelAll];
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
+    XCTAssertEqual(self.manager.taskCount, 0u);
+    [self enterForeground];
+    usleep(50000);
+    XCTAssertEqualObjects(starts, @[@"replaced"]);
+}
+
+- (void)testReleasingManagerCancelsHeldTask {
+    XCTestExpectation *cancelled = [self expectationWithDescription:@"cancelled"];
+    @autoreleasepool {
+        [self occupySlotThen:^{
+            [self submit:@"A" background:YES to:self.manager starts:[NSMutableArray array] completion:[self fulfill:cancelled stage:HJTaskStageCancelled]];
+        }];
+        self.manager = nil;
+    }
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
+}
+
+/// The time is up while a task has its slot but has not passed the last check. `foreground`: the app is
+/// back before the check, so it starts at once.
+- (void)verifyExpirationBeforeSlotCheck:(BOOL)foreground {
+    HJSlotTestManager *manager = [HJSlotTestManager new];
+    manager.maxConcurrentTaskCount = 2;
+    self.app.applicationState = UIApplicationStateBackground;
+    dispatch_semaphore_t checking = dispatch_semaphore_create(0), proceed = dispatch_semaphore_create(0);
+    dispatch_semaphore_t withdrawn = dispatch_semaphore_create(0);
+    manager.beforeCheck = ^(NSString *key) {
+        dispatch_semaphore_signal(checking);
+        dispatch_semaphore_wait(proceed, HJTestDeadline());
+    };
+    manager.afterWithdrawal = ^(NSString *key) { dispatch_semaphore_signal(withdrawn); };
+    XCTestExpectation *started = [self expectationWithDescription:@"started"];
+    XCTestExpectation *done = [self expectationWithDescription:@"done"];
+    HJHookTask *running = [self backgroundTask];
+    running.onStart = ^(HJHookTask *task) { [started fulfill]; };
+    [manager runTask:running progress:nil completion:nil];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
+    NSMutableArray<NSString *> *starts = [NSMutableArray array];
+    [self submit:@"B" background:YES to:manager starts:starts completion:[self fulfill:done stage:HJTaskStageFinished]];
+    XCTAssertEqual(dispatch_semaphore_wait(checking, HJTestDeadline()), 0);
+    self.app.expirationHandler();
+    if (foreground) [self enterForeground];
+    dispatch_semaphore_signal(proceed);
+    if (!foreground) {
+        XCTAssertEqual(dispatch_semaphore_wait(withdrawn, HJTestDeadline()), 0);
+        XCTAssertEqual(starts.count, 0u);
+        XCTAssertEqual(self.app.beginCount, 1);
+        [self enterForeground];
+    }
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
+    XCTAssertEqualObjects(starts, @[@"B"]);
+}
+
+- (void)testExpirationBeforeSlotCheckHoldsTask { [self verifyExpirationBeforeSlotCheck:NO]; }
+- (void)testForegroundBeforeSlotCheckStartsTask { [self verifyExpirationBeforeSlotCheck:YES]; }
+
+@end
+
+#pragma mark - App extension
+
+/// Declared in HJTaskExpiringActivity.h, which is not public.
+@interface HJTaskExpiringActivity : NSObject
+- (void)end;
+@end
+
+/// Stands in for the system: runs the blocks of performExpiringActivity when the test wants.
+@interface HJTaskExtensionTests : XCTestCase
+@property (nonatomic, strong) HJTaskManager *manager;
+@end
+
+@implementation HJTaskExtensionTests {
+    NSMutableArray<void (^)(BOOL)> *_blocks;  // one for each request of time
+    dispatch_group_t _holding;                // the granted blocks that have not returned
+    NSMutableSet<HJTaskExpiringActivity *> *_activities;  // begun and not ended
+    dispatch_block_t _restoreActivity, _restoreExtension, _restoreApplication, _restoreBegin, _restoreEnd;
+}
+
+- (void)setUp {
+    [super setUp];
+    self.manager = [HJTaskManager new];
+    NSMutableArray *blocks = _blocks = [NSMutableArray array];
+    _holding = dispatch_group_create();
+    _restoreActivity = HJReplaceMethod(object_getClass(NSProcessInfo.processInfo), @selector(performExpiringActivityWithReason:usingBlock:), ^id(IMP original) {
+        return ^(id info, NSString *reason, void (^block)(BOOL)) {
+            XCTAssertGreaterThan(reason.length, 0u);
+            @synchronized (blocks) { [blocks addObject:[block copy]]; }
+        };
+    });
+    _restoreExtension = HJReplaceMethod(object_getClass(HJTaskExpiringActivity.class), NSSelectorFromString(@"isAppExtension"), ^id(IMP original) {
+        return ^BOOL(id cls) { return YES; };
+    });
+    _restoreApplication = HJReplaceMethod(object_getClass(UIApplication.class), @selector(sharedApplication), ^id(IMP original) {
+        return ^id(id cls) { XCTFail(@"not allowed in an extension"); return nil; };
+    });
+    NSMutableSet *activities = _activities = [NSMutableSet set];
+    SEL begin = NSSelectorFromString(@"beginWithExpirationHandler:");
+    _restoreBegin = HJReplaceMethod(object_getClass(HJTaskExpiringActivity.class), begin, ^id(IMP original) {
+        return ^id(id cls, id handler) {
+            id activity = ((id (*)(id, SEL, id))original)(cls, begin, handler);
+            @synchronized (activities) { [activities addObject:activity]; }
+            return activity;
+        };
+    });
+    _restoreEnd = HJReplaceMethod(HJTaskExpiringActivity.class, @selector(end), ^id(IMP original) {
+        return ^(HJTaskExpiringActivity *activity) {
+            ((void (*)(id, SEL))original)(activity, @selector(end));
+            @synchronized (activities) { [activities removeObject:activity]; }
+        };
+    });
+}
+
+- (void)tearDown {
+    [self.manager cancelAll];
+    self.manager = nil;
+    // The process has one activity: a task that ends later would share it with the next test. It ends
+    // after its completion, which can need the main queue.
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:HJTestTimeout];
+    while (self.activityCount > 0 && deadline.timeIntervalSinceNow > 0) {
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    }
+    XCTAssertEqual(self.activityCount, 0u, @"background time not given back");
+    XCTAssertTrue([self released], @"a thread is still held");
+    _restoreBegin();
+    _restoreEnd();
+    _restoreActivity();
+    _restoreExtension();
+    _restoreApplication();
+    [super tearDown];
+}
+
+- (NSUInteger)activityCount {
+    @synchronized (_activities) { return _activities.count; }
+}
+
+- (NSUInteger)requestCount {
+    @synchronized (_blocks) { return _blocks.count; }
+}
+
+- (void (^)(BOOL))blockAtIndex:(NSUInteger)index {
+    @synchronized (_blocks) { return _blocks[index]; }
+}
+
+/// The system grants the time: the block is called with NO and holds its thread.
+- (void)grant:(NSUInteger)index {
+    void (^block)(BOOL) = [self blockAtIndex:index];
+    dispatch_semaphore_t entered = dispatch_semaphore_create(0);
+    dispatch_group_enter(_holding);
+    dispatch_group_t holding = _holding;
+    [NSThread detachNewThreadWithBlock:^{
+        dispatch_semaphore_signal(entered);
+        block(NO);
+        dispatch_group_leave(holding);
+    }];
+    dispatch_semaphore_wait(entered, HJTestDeadline());
+    usleep(20000);  // into the wait
+}
+
+- (BOOL)isHeld { return dispatch_group_wait(_holding, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 20)) != 0; }
+- (BOOL)released { return dispatch_group_wait(_holding, HJTestDeadline()) == 0; }
+
+/// Submits a task that runs until its block is called or it is cancelled, and waits for its start.
+- (HJHookTask *)runWithCompletion:(HJTaskCompletionBlock)completion finish:(HJTaskCompletionHandler *)finish {
+    HJHookTask *task = [HJHookTask new];
+    task.taskAllowBackground = YES;
+    XCTestExpectation *started = [self expectationWithDescription:@"started"];
+    __block HJTaskCompletionHandler handler = nil;
+    task.onStart = ^(HJHookTask *runningTask) {
+        handler = runningTask.taskCompletion;
+        [started fulfill];
+    };
+    [self.manager runTask:task progress:nil completion:completion];
+    [self waitForExpectations:@[started] timeout:HJTestTimeout];
+    if (finish) *finish = handler;
+    return task;
+}
+
+- (void)testTimeLastsUntilCompletionReturned {
+    HJTaskCompletionHandler finish;
+    XCTestExpectation *done = [self expectationWithDescription:@"done"];
+    [self runWithCompletion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageFinished);
+        XCTAssertTrue(self.isHeld, @"ended before completion returned");
+        [done fulfill];
+    } finish:&finish];
+    XCTAssertEqual(self.requestCount, 1u);
+    [self grant:0];
+    XCTAssertTrue(self.isHeld);
+    finish(@"done", nil);
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
+    XCTAssertTrue([self released]);
+}
+
+- (void)testTasksShareOneActivity {
+    NSMutableArray<HJTaskCompletionHandler> *finishes = [NSMutableArray array];
+    XCTestExpectation *done = [self expectationWithDescription:@"done"];
+    done.expectedFulfillmentCount = 100;
+    for (int i = 0; i < 100; i++) {
+        HJTaskCompletionHandler finish;
+        [self runWithCompletion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) { [done fulfill]; } finish:&finish];
+        [finishes addObject:finish];
+    }
+    XCTAssertEqual(self.requestCount, 1u, @"one thread for all the tasks");
+    [self grant:0];
+    HJTaskCompletionHandler last = finishes.lastObject;
+    [finishes removeLastObject];
+    for (HJTaskCompletionHandler finish in finishes) finish(nil, nil);
+    while (self.manager.taskCount > 1) usleep(1000);
+    XCTAssertTrue(self.isHeld);
+    last(nil, nil);
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
+    XCTAssertTrue([self released]);
+    // Over: the next task asks again.
+    [self runWithCompletion:nil finish:nil];
+    XCTAssertEqual(self.requestCount, 2u);
+}
+
+- (void)testExpirationCancelsAllTasksOnce {
+    XCTestExpectation *cancelled = [self expectationWithDescription:@"cancelled"];
+    cancelled.expectedFulfillmentCount = 3;
+    XCTestExpectation *stopped = [self expectationWithDescription:@"cancelTask"];
+    stopped.expectedFulfillmentCount = 3;
+    for (int i = 0; i < 3; i++) {
+        HJHookTask *task = [self runWithCompletion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+            XCTAssertEqual(stage, HJTaskStageCancelled);
+            XCTAssertEqual(error.code, HJTaskErrorCancelled);
+            [cancelled fulfill];
+        } finish:nil];
+        task.onCancel = ^(HJHookTask *runningTask) { [stopped fulfill]; };
+    }
+    [self grant:0];
+    [self blockAtIndex:0](YES);
+    XCTAssertTrue([self released]);
+    [self waitForExpectations:@[stopped, cancelled] timeout:HJTestTimeout];
+    [self blockAtIndex:0](YES);  // late: nothing left to expire
+    XCTAssertEqual(self.manager.taskCount, 0u);
+}
+
+/// No time at all: the task runs without it, as an app's does with UIBackgroundTaskInvalid.
+- (void)testRefusedTimeDoesNotCancel {
+    HJTaskCompletionHandler finish;
+    XCTestExpectation *done = [self expectationWithDescription:@"done"];
+    [self runWithCompletion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageFinished);
+        [done fulfill];
+    } finish:&finish];
+    [self blockAtIndex:0](YES);
+    finish(nil, nil);
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
+}
+
+/// Extensions do not come back to the foreground: the waiting tasks that need the time are cancelled too.
+- (void)testExpirationCancelsWaitingBackgroundTasks {
+    self.manager.maxConcurrentTaskCount = 1;
+    XCTestExpectation *cancelled = [self expectationWithDescription:@"cancelled"];
+    cancelled.expectedFulfillmentCount = 3;
+    HJTaskCompletionBlock completion = ^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageCancelled);
+        [cancelled fulfill];
+    };
+    [self runWithCompletion:completion finish:nil];
+    for (int i = 0; i < 2; i++) {
+        HJHookTask *waiting = [HJHookTask new];
+        waiting.taskAllowBackground = YES;
+        waiting.onStart = ^(HJHookTask *task) { XCTFail(@"started after the time was up"); };
+        [self.manager runTask:waiting progress:nil completion:completion];
+    }
+    XCTestExpectation *plainDone = [self expectationWithDescription:@"a task without background time runs"];
+    HJHookTask *plain = [HJHookTask new];
+    plain.onStart = ^(HJHookTask *task) { task.taskCompletion(nil, nil); };
+    [self.manager runTask:plain progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageFinished);
+        [plainDone fulfill];
+    }];
+    [self grant:0];
+    [self blockAtIndex:0](YES);
+    [self waitForExpectations:@[cancelled, plainDone] timeout:HJTestTimeout];
+    XCTAssertEqual(self.requestCount, 1u);
+}
+
+/// A second member of the same activity must not scan the manager again.
+- (void)testSharedExpirationDoesNotCancelLaterSubmission {
+    HJTaskManager *manager = self.manager;
+    manager.maxConcurrentTaskCount = 2;
+    XCTestExpectation *cancelled = [self expectationWithDescription:@"original submissions cancelled"];
+    cancelled.expectedFulfillmentCount = 3;
+    HJTaskCompletionBlock completion = ^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageCancelled);
+        [cancelled fulfill];
+    };
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    for (int i = 0; i < 2; i++) {
+        HJHookTask *running = [self runWithCompletion:completion finish:nil];
+        running.onCancel = ^(HJHookTask *task) { dispatch_semaphore_wait(release, HJTestDeadline()); };
+    }
+    [self grant:0];
+    XCTestExpectation *done = [self expectationWithDescription:@"later submission finished"];
+    HJExpirationProbeTask *waiting = [HJExpirationProbeTask new];
+    waiting.onInspection = ^{
+        HJHookTask *late = [HJHookTask new];
+        late.taskAllowBackground = YES;
+        late.onStart = ^(HJHookTask *task) { task.taskCompletion(@"done", nil); };
+        [manager runTask:late progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+            XCTAssertEqual(stage, HJTaskStageFinished);
+            XCTAssertEqualObjects(info, @"done");
+            [done fulfill];
+        }];
+    };
+    [manager runTask:waiting progress:nil completion:completion];
+    [self blockAtIndex:0](YES);
+    dispatch_semaphore_signal(release);
+    dispatch_semaphore_signal(release);
+    [self waitForExpectations:@[cancelled, done] timeout:HJTestTimeout];
+    XCTAssertEqual(self.requestCount, 2u);
+    XCTAssertEqual(manager.taskCount, 0u);
+}
+
+/// Submitted after the first member of the activity has scanned the manager, before the second is marked.
+- (void)testSubmissionBetweenMembersOfAnExpirationIsNotCancelled {
+    HJTaskManager *manager = self.manager;
+    manager.maxConcurrentTaskCount = 2;
+    XCTestExpectation *cancelled = [self expectationWithDescription:@"cancelled"];
+    cancelled.expectedFulfillmentCount = 2;
+    for (int i = 0; i < 2; i++) {
+        [self runWithCompletion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+            XCTAssertEqual(stage, HJTaskStageCancelled);
+            [cancelled fulfill];
+        } finish:nil];
+    }
+    [self grant:0];
+    XCTestExpectation *done = [self expectationWithDescription:@"later submission finished"];
+    __block NSUInteger scans = 0;
+    SEL prepare = NSSelectorFromString(@"prepareBackgroundExpirationWithLastSubmission:inExtension:");
+    dispatch_block_t restore = HJReplaceMethod(HJTaskManager.class, prepare, ^id(IMP original) {
+        return ^id(HJTaskManager *scanned, uint64_t lastSubmission, BOOL inExtension) {
+            id classify = ((id (*)(id, SEL, uint64_t, BOOL))original)(scanned, prepare, lastSubmission, inExtension);
+            if (++scans > 1) return classify;
+            HJHookTask *late = [HJHookTask new];
+            late.taskAllowBackground = YES;
+            late.onStart = ^(HJHookTask *task) { task.taskCompletion(nil, nil); };
+            [scanned runTask:late progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+                XCTAssertEqual(stage, HJTaskStageFinished);
+                [done fulfill];
+            }];
+            return classify;
+        };
+    });
+    [self blockAtIndex:0](YES);
+    restore();
+    XCTAssertEqual(scans, 1u);
+    [self waitForExpectations:@[cancelled, done] timeout:HJTestTimeout];
+}
+
+/// The expiration overtakes the grant on another thread: it must not pass for a refusal.
+- (void)testExpirationBeforeGrantIsNotedCancels {
+    XCTestExpectation *cancelled = [self expectationWithDescription:@"cancelled"];
+    XCTestExpectation *done = [self expectationWithDescription:@"done"];
+    HJTaskCompletionHandler finish;
+    [self runWithCompletion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageCancelled);
+        [cancelled fulfill];
+    } finish:nil];
+    HJHookTask *ended = [self runWithCompletion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageFinished);
+        [done fulfill];
+    } finish:&finish];
+    ended.onCancel = ^(HJHookTask *task) { XCTFail(@"it has ended"); };
+    [self blockAtIndex:0](YES);
+    finish(nil, nil);
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
+    [self grant:0];
+    XCTAssertTrue([self released]);
+    [self waitForExpectations:@[cancelled] timeout:HJTestTimeout];
+}
+
+/// The call with YES overtakes the one with NO: what was submitted before YES is cancelled once NO shows
+/// that time had been granted, what was submitted in between is not.
+- (void)testSubmissionBetweenExpirationAndLateGrantIsNotCancelled {
+    self.manager.maxConcurrentTaskCount = 1;
+    XCTestExpectation *running = [self expectationWithDescription:@"running cancelled"];
+    XCTestExpectation *waiting = [self expectationWithDescription:@"waiting cancelled"];
+    XCTestExpectation *later = [self expectationWithDescription:@"later finished"];
+    [self runWithCompletion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageCancelled);
+        [running fulfill];
+    } finish:nil];
+    HJHookTask *(^submit)(HJTaskStage, XCTestExpectation *) = ^(HJTaskStage expected, XCTestExpectation *ended) {
+        HJHookTask *task = [HJHookTask new];
+        task.taskAllowBackground = YES;
+        task.onStart = ^(HJHookTask *runningTask) { runningTask.taskCompletion(nil, nil); };
+        [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+            XCTAssertEqual(stage, expected, @"%@", ended.expectationDescription);
+            [ended fulfill];
+        }];
+        return task;
+    };
+    submit(HJTaskStageCancelled, waiting);
+    [self blockAtIndex:0](YES);
+    submit(HJTaskStageFinished, later);
+    [self grant:0];
+    [self waitForExpectations:@[running, waiting, later] timeout:HJTestTimeout];
+    XCTAssertTrue([self released]);
+}
+
+/// The same with a refusal: no NO follows. Nothing is cancelled, and the waiting tasks still start.
+- (void)testRefusedTimeLeavesWaitingTasksRunning {
+    self.manager.maxConcurrentTaskCount = 1;
+    XCTestExpectation *done = [self expectationWithDescription:@"done"];
+    done.expectedFulfillmentCount = 3;
+    HJTaskCompletionBlock completion = ^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) {
+        XCTAssertEqual(stage, HJTaskStageFinished);
+        [done fulfill];
+    };
+    HJTaskCompletionHandler finish;
+    [self runWithCompletion:completion finish:&finish];
+    for (int i = 0; i < 2; i++) {
+        if (i == 1) [self blockAtIndex:0](YES);
+        HJHookTask *task = [HJHookTask new];
+        task.taskAllowBackground = YES;
+        task.onStart = ^(HJHookTask *runningTask) { runningTask.taskCompletion(nil, nil); };
+        [self.manager runTask:task progress:nil completion:completion];
+    }
+    finish(nil, nil);
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
+}
+
+/// The task ends before the system gets to call the block: it must not hold its thread for ever.
+- (void)testGrantedAfterEndReturnsAtOnce {
+    HJTaskCompletionHandler finish;
+    XCTestExpectation *done = [self expectationWithDescription:@"done"];
+    [self runWithCompletion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) { [done fulfill]; } finish:&finish];
+    finish(nil, nil);
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
+    dispatch_sync(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{});
+    [self grant:0];
+    XCTAssertTrue([self released]);
+}
+
+- (void)testNoTimeForOtherTasks {
+    HJHookTask *task = [HJHookTask new];
+    XCTestExpectation *done = [self expectationWithDescription:@"done"];
+    task.onStart = ^(HJHookTask *runningTask) { runningTask.taskCompletion(nil, nil); };
+    [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) { [done fulfill]; }];
+    [self waitForExpectations:@[done] timeout:HJTestTimeout];
+    XCTAssertEqual(self.requestCount, 0u);
+}
+
+/// Expiration racing with ends and new tasks: one completion for each task, no thread left behind.
+- (void)testExpirationRacingWithTasks {
+    for (int round = 0; round < 200; round++) {
+        NSUInteger first = self.requestCount;
+        XCTestExpectation *done = [self expectationWithDescription:@"done"];
+        done.expectedFulfillmentCount = 4;
+        XCTestExpectation *expired = [self expectationWithDescription:@"expired"];
+        for (int i = 0; i < 4; i++) {
+            HJHookTask *task = [HJHookTask new];
+            task.taskAllowBackground = YES;
+            task.onStart = ^(HJHookTask *runningTask) {
+                HJTaskCompletionHandler finish = runningTask.taskCompletion;
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    usleep(arc4random_uniform(50));
+                    finish(nil, nil);
+                });
+            };
+            [self.manager runTask:task progress:nil completion:^(HJTaskKey key, HJTaskStage stage, id info, NSError *error) { [done fulfill]; }];
+        }
+        while (self.requestCount == first) usleep(5);
+        void (^block)(BOOL) = [self blockAtIndex:first];
+        dispatch_group_t holding = _holding;
+        dispatch_group_enter(holding);
+        [NSThread detachNewThreadWithBlock:^{ block(NO); dispatch_group_leave(holding); }];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            usleep(arc4random_uniform(80));
+            block(YES);
+            [expired fulfill];
+        });
+        [self waitForExpectations:@[done, expired] timeout:HJTestTimeout];
+        XCTAssertTrue([self released], @"round %d", round);
+    }
+    XCTAssertEqual(self.manager.taskCount, 0u);
 }
 
 @end

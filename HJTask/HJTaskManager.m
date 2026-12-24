@@ -10,6 +10,9 @@
 #import <objc/runtime.h>
 #import <os/lock.h>
 #import "HJTaskOperation.h"
+#if HJ_TASK_BACKGROUND_TASK
+#import <UIKit/UIKit.h>
+#endif
 
 // A custom NSString can return itself from -copy. Materialize its contents before
 // dictionary access so hash, equality and copying under _lock use Foundation strings.
@@ -217,7 +220,11 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
     // operation until it has a slot for it.
     NSMutableOrderedSet<HJTaskOperation *> *_waiting;
     NSMutableSet<HJTaskOperation *> *_running;  // takes a slot: started, not completed
-    uint64_t _lastSubmissionNumber;
+    // Was waiting for a slot when the background time of the app was up: waits again, in its old place,
+    // once the app is back in the foreground.
+    NSMutableSet<HJTaskOperation *> *_held;
+    NSUInteger _expirationChecks;  // snapshots being classified outside _lock
+    BOOL _observesForeground;  // used on the main thread only
     NSUInteger _scheduledStarts;                // -startNextOperation calls enqueued and not run yet
     NSInteger _maxConcurrentTaskCount;          // 0: no limit
 
@@ -234,6 +241,7 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
         _operations = [NSMutableDictionary dictionary];
         _waiting = [NSMutableOrderedSet orderedSet];
         _running = [NSMutableSet set];
+        _held = [NSMutableSet set];
         _callbackQueue = dispatch_get_main_queue();
         _serialCallbackQueue = _callbackQueue;
         _operationQueue = [NSOperationQueue new];
@@ -248,6 +256,7 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
     // Nothing else uses the manager now, and the completions cannot reach it any more.
     for (HJTaskOperation *operation in _waiting) [operation cancel];
     for (HJTaskOperation *operation in _running) [operation cancel];
+    for (HJTaskOperation *operation in _held) [operation cancel];
 }
 
 #pragma mark - Settings
@@ -359,6 +368,14 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
         // marking its batch. The token owns cancellation delivery in that case.
         return !weakToken.isCancelled;
     };
+#if HJ_TASK_BACKGROUND_TASK
+    operation.prepareBackgroundExpiration = ^dispatch_block_t(NSHashTable *managers, uint64_t lastSubmission, BOOL inExtension) {
+        HJTaskManager *manager = weakSelf;
+        if (!manager || [managers containsObject:manager]) return nil;
+        [managers addObject:manager];
+        return [manager prepareBackgroundExpirationWithLastSubmission:lastSubmission inExtension:inExtension];
+    };
+#endif
     return operation;
 }
 
@@ -427,7 +444,7 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
         // Before the newer one can start: from now on the older cannot end as finished.
         if (![previous requestCancellation]) previous = nil;
         _operations[key] = operation;
-        operation.submissionNumber = ++_lastSubmissionNumber;
+        operation.submissionNumber = HJTaskNextSubmissionNumber();
         [_waiting addObject:operation];
     }
     os_unfair_lock_unlock(&_lock);
@@ -464,7 +481,7 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
 - (void)scheduleStarts {
     NSUInteger count = 0;
     os_unfair_lock_lock(&_lock);
-    while (_scheduledStarts < _waiting.count && [self hasSlotWithCount:_running.count + _scheduledStarts]) {
+    while (!_expirationChecks && _scheduledStarts < _waiting.count && [self hasSlotWithCount:_running.count + _scheduledStarts]) {
         _scheduledStarts++;
         count++;
     }
@@ -481,7 +498,7 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
     HJTaskOperation *operation = nil;
     os_unfair_lock_lock(&_lock);
     _scheduledStarts--;
-    if (_waiting.count > 0 && [self hasSlotWithCount:_running.count]) {
+    if (!_expirationChecks && _waiting.count > 0 && [self hasSlotWithCount:_running.count]) {
         operation = _waiting.firstObject;
         [_running addObject:operation];
         [_waiting removeObjectAtIndex:0];
@@ -497,18 +514,25 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
 - (BOOL)confirmSlotOfOperation:(HJTaskOperation *)operation qos:(qos_class_t *)qos {
     os_unfair_lock_lock(&_lock);
     BOOL confirmed = [_running containsObject:operation];
+    if (confirmed && operation.heldAtSlotCheck) {
+        confirmed = NO;
+        operation.heldAtSlotCheck = NO;
+        [_running removeObject:operation];
+        [_held addObject:operation];
+    }
     // An earlier reservation may already have been withdrawn. Its owner keeps
     // priority even if a running task ended between the two slot checks.
     BOOL earlierWaiting = _waiting.count && _waiting.firstObject.submissionNumber < operation.submissionNumber;
-    if (confirmed && _maxConcurrentTaskCount > 0 &&
-        (earlierWaiting || ![self hasSlotWithCount:_running.count - 1])) {
+    BOOL checkLimit = _maxConcurrentTaskCount > 0 &&
+        (earlierWaiting || ![self hasSlotWithCount:_running.count - 1]);
+    if (confirmed && (_expirationChecks || checkLimit)) {
         NSUInteger index = 0;
         while (index < _waiting.count && _waiting[index].submissionNumber < operation.submissionNumber) index++;
         NSUInteger count = index;
         for (HJTaskOperation *other in _running) {
             if (other.slotConfirmed || other.submissionNumber < operation.submissionNumber) count++;
         }
-        if (![self hasSlotWithCount:count]) {
+        if (_expirationChecks || ![self hasSlotWithCount:count]) {
             confirmed = NO;
             [_running removeObject:operation];
             [_waiting insertObject:operation atIndex:index];
@@ -524,6 +548,73 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
     return confirmed;
 }
 
+#if HJ_TASK_BACKGROUND_TASK
+/// The process may be suspended in a few seconds. A task with taskAllowBackground that has not started
+/// must not start now: it would be suspended in the middle of its work, with no time of its own. An app
+/// comes back, so there it waits for the foreground. An extension may not: there it is cancelled.
+/// Tasks without taskAllowBackground, and the ones submitted after lastSubmission, are not affected.
+- (dispatch_block_t)prepareBackgroundExpirationWithLastSubmission:(uint64_t)lastSubmission inExtension:(BOOL)inExtension {
+    os_unfair_lock_lock(&_lock);
+    NSMutableArray<HJTaskOperation *> *operations = [NSMutableArray array];
+    for (HJTaskOperation *operation in _waiting) {
+        if (operation.submissionNumber <= lastSubmission) [operations addObject:operation];
+    }
+    for (HJTaskOperation *operation in _running) {
+        if (!operation.slotConfirmed && operation.submissionNumber <= lastSubmission) [operations addObject:operation];
+    }
+    // No reservation can become a start while we ask the tasks, even if another operation frees a slot.
+    if (operations.count) _expirationChecks++;
+    os_unfair_lock_unlock(&_lock);
+    if (!operations.count) return nil;
+    return ^{
+        [self classifyPendingOperations:operations inExtension:inExtension];
+    };
+}
+
+- (void)classifyPendingOperations:(NSMutableArray<HJTaskOperation *> *)operations inExtension:(BOOL)inExtension {
+    // Calls the tasks, so without the lock.
+    [operations filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(HJTaskOperation *operation, NSDictionary *bindings) {
+        return operation.allowsBackground;
+    }]];
+    // On the main thread, like the notification: the app cannot come back in between.
+    if (!inExtension && operations.count && !_observesForeground) {
+        _observesForeground = YES;
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(appWillEnterForeground)
+                                                   name:UIApplicationWillEnterForegroundNotification object:nil];
+    }
+    NSMutableArray<HJTaskOperation *> *claimed = inExtension ? [NSMutableArray arrayWithCapacity:operations.count] : nil;
+    os_unfair_lock_lock(&_lock);
+    for (HJTaskOperation *operation in operations) {
+        if (inExtension) {
+            if ([operation requestCancellation]) [claimed addObject:operation];
+        } else if ([_waiting containsObject:operation]) {
+            [_waiting removeObject:operation];
+            [_held addObject:operation];
+        } else if (!operation.slotConfirmed && [_running containsObject:operation]) {
+            operation.heldAtSlotCheck = YES;  // its queue is about to ask, see -confirmSlotOfOperation:qos:
+        }
+    }
+    _expirationChecks--;
+    os_unfair_lock_unlock(&_lock);
+    for (HJTaskOperation *operation in claimed) [operation deliverCancellation];
+    [self scheduleStarts];
+}
+
+- (void)appWillEnterForeground {
+    os_unfair_lock_lock(&_lock);
+    for (HJTaskOperation *operation in _running) operation.heldAtSlotCheck = NO;
+    if (_held.count > 0) {
+        [_waiting addObjectsFromArray:_held.allObjects];
+        [_waiting sortUsingComparator:^NSComparisonResult(HJTaskOperation *a, HJTaskOperation *b) {
+            return a.submissionNumber < b.submissionNumber ? NSOrderedAscending : NSOrderedDescending;
+        }];
+        [_held removeAllObjects];
+    }
+    os_unfair_lock_unlock(&_lock);
+    [self scheduleStarts];
+}
+#endif
+
 /// Call with the lock held.
 - (BOOL)hasSlotWithCount:(NSUInteger)count {
     return _maxConcurrentTaskCount == 0 || count < (NSUInteger)_maxConcurrentTaskCount;
@@ -538,6 +629,7 @@ static qos_class_t HJQoSClass(NSQualityOfService qualityOfService) {
     }
     [_waiting removeObject:operation];
     [_running removeObject:operation];
+    [_held removeObject:operation];
     os_unfair_lock_unlock(&_lock);
     [self scheduleStarts];
 }

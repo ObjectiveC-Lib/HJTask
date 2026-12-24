@@ -3,7 +3,7 @@
 //  Package.swift
 //  HJTask
 //
-//  Same layout as HJTask.podspec: sources and the internal header (HJTaskOperation.h) in HJTask,
+//  Same layout as HJTask.podspec: sources and the internal headers in HJTask,
 //  public headers in HJTask/include/HJTask (so `#import <HJTask/HJTask.h>` works with SPM and
 //  CocoaPods alike).
 //
@@ -18,7 +18,7 @@ let package = Package(
         .iOS(.v15),
         .macOS(.v12),
         .tvOS(.v15),
-        .watchOS(.v8),
+        .watchOS(.v9),
     ],
     products: [
         .library(name: "HJTask", targets: ["HJTask"]),

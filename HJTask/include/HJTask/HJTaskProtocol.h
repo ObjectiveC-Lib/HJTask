@@ -71,6 +71,13 @@ typedef void (NS_SWIFT_SENDABLE ^HJTaskCompletionHandler)(id NS_SWIFT_SENDABLE _
 /// task: many of them, with no maxConcurrentTaskCount, can use up the threads of the process and hold up
 /// unrelated work. A task that has to block needs a maxConcurrentTaskCount.
 ///
+/// cancelTask must return soon too: the cancelled completion comes after it. When the background time is
+/// up, the process may be suspended a few seconds later. What has not been delivered by then waits until
+/// the process runs again, and is lost if the system ends it (usual for an app extension).
+///
+/// In Swift, in a target whose default actor isolation is MainActor, declare the class nonisolated:
+/// startTask and cancelTask are not called on the main thread.
+///
 /// Capture the progress and completion blocks in startTask before starting asynchronous work.
 /// Each block belongs to that submission. If the object is reused, its properties hold the
 /// new submission's blocks.
@@ -95,7 +102,14 @@ typedef void (NS_SWIFT_SENDABLE ^HJTaskCompletionHandler)(id NS_SWIFT_SENDABLE _
 @optional
 /// Keep running for a while when the app goes to the background (iOS, tvOS), until completion has
 /// been called or the time is up (the task is then cancelled). Default: NO.
-/// Has no effect in an app extension, on macOS and on watchOS: the task runs without background time.
+/// The time is requested right before startTask, whether the app is in the foreground or not. A task
+/// waiting for a slot has none and does not keep the app running. When the time of a running task is up
+/// in the background, the tasks of the same manager that have this set and still wait do not start:
+/// in an app they start once it is back in the foreground, in an app extension they are cancelled too.
+/// In an app extension the time comes from -[NSProcessInfo performExpiringActivityWithReason:usingBlock:].
+/// If the system grants none, the task runs without it, and the extension can be suspended or
+/// terminated before the task ends.
+/// Has no effect on macOS and on watchOS: the task runs without background time.
 @property (readonly) BOOL taskAllowBackground;
 @end
 

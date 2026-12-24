@@ -14,8 +14,12 @@ concurrency:
 
 jobs:
   test:
-    # macOS 26 image (Xcode 26), the same toolchain generation as local development.
-    runs-on: macos-26
+    # Xcode 26, the oldest generation the tests cover, and Xcode 27, the one of local development.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, xcode-27]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -58,7 +62,7 @@ jobs:
           echo "SIMULATOR_UDID=$ios" >> "$GITHUB_ENV"
           echo "TV_SIMULATOR_UDID=$tvos" >> "$GITHUB_ENV"
 
-      # The background task tests (HJTaskBackgroundTests) build and run on iOS and tvOS only.
+      # The background time tests (HJTaskBackgroundTests, HJTaskExtensionTests) build and run on iOS and tvOS only.
       - name: iOS tests
         run: |
           set -o pipefail
@@ -66,6 +70,7 @@ jobs:
           xcodebuild test -scheme HJTask -destination "id=$SIMULATOR_UDID" \
             -derivedDataPath build/ios -resultBundlePath build/ios.xcresult 2>&1 | tee build/ios.log | grep -E "^Test Suite|error:|' failed"
           grep -q "Test Suite 'HJTaskBackgroundTests' passed" build/ios.log || { echo "HJTaskBackgroundTests did not run"; exit 1; }
+          grep -q "Test Suite 'HJTaskExtensionTests' passed" build/ios.log || { echo "HJTaskExtensionTests did not run"; exit 1; }
 
       - name: iOS tests with Thread Sanitizer
         run: |
@@ -74,6 +79,7 @@ jobs:
           xcodebuild test -scheme HJTask -destination "id=$SIMULATOR_UDID" -enableThreadSanitizer YES \
             -derivedDataPath build/ios-tsan -resultBundlePath build/ios-tsan.xcresult 2>&1 | tee build/ios-tsan.log | grep -E "^Test Suite|error:|' failed|ThreadSanitizer"
           grep -q "Test Suite 'HJTaskBackgroundTests' passed" build/ios-tsan.log || { echo "HJTaskBackgroundTests did not run"; exit 1; }
+          grep -q "Test Suite 'HJTaskExtensionTests' passed" build/ios-tsan.log || { echo "HJTaskExtensionTests did not run"; exit 1; }
 
       - name: tvOS tests
         run: |
@@ -82,6 +88,7 @@ jobs:
           xcodebuild test -scheme HJTask -destination "id=$TV_SIMULATOR_UDID" \
             -derivedDataPath build/tvos -resultBundlePath build/tvos.xcresult 2>&1 | tee build/tvos.log | grep -E "^Test Suite|error:|' failed"
           grep -q "Test Suite 'HJTaskBackgroundTests' passed" build/tvos.log || { echo "HJTaskBackgroundTests did not run"; exit 1; }
+          grep -q "Test Suite 'HJTaskExtensionTests' passed" build/tvos.log || { echo "HJTaskExtensionTests did not run"; exit 1; }
 
       - name: Build for watchOS
         run: xcodebuild build -scheme HJTask -destination "generic/platform=watchOS Simulator" -quiet
@@ -90,7 +97,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: test-results
+          name: test-results-${{ matrix.runner }}
           path: |
             build/*.xcresult
             build/*.log

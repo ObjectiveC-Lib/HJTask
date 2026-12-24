@@ -4,44 +4,17 @@
 //
 //  Created by navy on 2021/1/5.
 //
-//  HJTask from Objective-C: a task subclassing HJBaseTask, run, progress, cancel.
+//  HJTask from Objective-C: run, progress, cancel. The task is in DemoTask.m. Its use in the
+//  background and in app extensions is in ExtensionTest.m, tried out in ExtensionTestViewController.m.
 //
 
 #import "ViewController.h"
 #import <HJTask/HJTask.h>
+#import <UserNotifications/UserNotifications.h>
+#import "DemoTask.h"
+#import "ExtensionTestViewController.h"
 
-/// A fake job of 10 steps of 0.3 s.
-@interface DemoTask : HJBaseTask
-@end
-
-@implementation DemoTask {
-    NSProgress *_currentProgress;
-}
-
-- (void)startTask {
-    HJTaskProgressHandler reportProgress = self.taskProgress;
-    HJTaskCompletionHandler complete = self.taskCompletion;
-    NSProgress *progress = [NSProgress progressWithTotalUnitCount:10];
-    _currentProgress = progress;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        for (int step = 1; step <= 10; step++) {
-            [NSThread sleepForTimeInterval:0.3];
-            if (progress.cancelled) return;
-            progress.completedUnitCount = step;
-            if (reportProgress) reportProgress(progress);
-        }
-        if (complete) complete(@"OK", nil);
-    });
-}
-
-- (void)cancelTask {
-    // HJTaskManager reports the cancel itself: only stop the work here.
-    [_currentProgress cancel];
-}
-
-@end
-
-@interface ViewController ()
+@interface ViewController () <UNUserNotificationCenterDelegate>
 @property (nonatomic, strong) HJTaskManager *manager;
 @property (nonatomic, strong) UIProgressView *progressView;
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -55,6 +28,7 @@
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
     self.manager = [HJTaskManager new];
+    UNUserNotificationCenter.currentNotificationCenter.delegate = self;
     
     self.statusLabel = [UILabel new];
     self.statusLabel.text = @"未开始";
@@ -68,7 +42,11 @@
     [cancel setTitle:@"取消" forState:UIControlStateNormal];
     [cancel addTarget:self action:@selector(cancelTask) forControlEvents:UIControlEventTouchUpInside];
     
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[self.statusLabel, self.progressView, run, cancel]];
+    UIButton *extension = [UIButton buttonWithType:UIButtonTypeSystem];
+    [extension setTitle:@"扩展测试" forState:UIControlStateNormal];
+    [extension addTarget:self action:@selector(openExtensionTest) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[self.statusLabel, self.progressView, run, cancel, extension]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 16;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -107,6 +85,21 @@
 
 - (void)cancelTask {
     if (self.key) [self.manager cancelWithKey:self.key];
+}
+
+/// Tasks that go on in the background, in the app and in its extensions.
+- (void)openExtensionTest {
+    UIViewController *test = [ExtensionTestViewController new];
+    __weak typeof(self) weakSelf = self;
+    test.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone primaryAction:[UIAction actionWithHandler:^(UIAction *action) {
+        [weakSelf dismissViewControllerAnimated:YES completion:nil];
+    }]];
+    [self presentViewController:[[UINavigationController alloc] initWithRootViewController:test] animated:YES completion:nil];
+}
+
+/// The notifications of the extension test, while the app is in front: not shown without this.
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center willPresentNotification:(UNNotification *)notification withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList);
 }
 
 @end

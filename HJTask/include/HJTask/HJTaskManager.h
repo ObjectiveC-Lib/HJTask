@@ -35,7 +35,8 @@ NS_SWIFT_SENDABLE
 
 /// Maximum number of tasks running at the same time, <= 0: no limit. Default: 0.
 /// Set a limit for tasks that block in startTask, see HJTaskProtocol.
-/// Waiting tasks get their slots in submission order. Tasks that run at the same time may enter
+/// Waiting tasks get their slots in submission order, except the ones held back because the background
+/// time of the app was up, see taskAllowBackground. Tasks that run at the same time may enter
 /// startTask in any order; with a limit of 1, they run strictly in submission order.
 /// Lowering it stops no running task: no other task starts until fewer are running than the new limit.
 /// A task counts as running from the last check of the limit, right before startTask (and before the
@@ -70,9 +71,12 @@ NS_SWIFT_SENDABLE
 /// If `task` is nil, completion gets HJTaskStageRejected and an HJTaskErrorInvalidTask error.
 /// The last references to progress and completion are released on callbackQueue, once completion has been
 /// called (unless the caller still holds them).
+/// In Swift, the class of `task` has to be Sendable (or @unchecked Sendable, if it guards its own state),
+/// or the compiler warns: startTask and cancelTask run on another thread than the caller. The same goes
+/// for the other runTask methods.
 /// @return A snapshot of the key's contents. A busy rejection returns the current key, or an
 /// empty string if cleared, if a reentrant submission occurs before the key is known, or if `task` is nil.
-- (HJTaskKey)runTask:(id<HJTaskProtocol>)task
+- (HJTaskKey)runTask:(id<HJTaskProtocol> NS_SWIFT_SENDABLE)task
             progress:(nullable HJTaskProgressBlock)progress
           completion:(nullable HJTaskCompletionBlock)completion;
 
@@ -82,7 +86,7 @@ NS_SWIFT_SENDABLE
 /// completion gets HJTaskStageCancelled, even if `task` is still running from an earlier submission.
 /// Neither that nor a busy rejection affects the earlier submission.
 /// @return The task's key, as in runTask:progress:completion:.
-- (HJTaskKey)runTask:(id<HJTaskProtocol>)task
+- (HJTaskKey)runTask:(id<HJTaskProtocol> NS_SWIFT_SENDABLE)task
             progress:(nullable HJTaskProgressBlock)progress
           completion:(nullable HJTaskCompletionBlock)completion
    cancellationToken:(nullable HJTaskCancellationToken *)cancellationToken;
@@ -93,13 +97,13 @@ NS_SWIFT_SENDABLE
 ///
 /// In Swift: `let info = try await manager.runTask(task)`. Cancelling the Swift Task does not cancel
 /// `task`. Use the cancellationToken overload to link cancellation to this submission.
-- (void)runTask:(id<HJTaskProtocol>)task
+- (void)runTask:(id<HJTaskProtocol> NS_SWIFT_SENDABLE)task
 completionHandler:(void (NS_SWIFT_SENDABLE ^)(id NS_SWIFT_SENDABLE _Nullable_result callbackInfo, NSError * _Nullable error))completionHandler;
 
 /// Runs a task with a cancellation token. A cancelled token prevents a new submission from
 /// starting or replacing an existing task, and gives HJTaskErrorCancelled even if `task` is busy.
 /// Neither that nor a busy rejection affects the existing submission.
-- (void)runTask:(id<HJTaskProtocol>)task
+- (void)runTask:(id<HJTaskProtocol> NS_SWIFT_SENDABLE)task
 cancellationToken:(nullable HJTaskCancellationToken *)cancellationToken
 completionHandler:(void (NS_SWIFT_SENDABLE ^)(id NS_SWIFT_SENDABLE _Nullable_result callbackInfo, NSError * _Nullable error))completionHandler;
 

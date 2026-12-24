@@ -16,6 +16,9 @@ struct ContentView: View {
                     NavigationLink("同一个 key 再次提交：替换旧任务") { ReplaceExample() }
                     NavigationLink("并发数限制：maxConcurrentTaskCount") { ConcurrencyExample() }
                 }
+                Section("App Extension 与后台时间：taskAllowBackground") {
+                    NavigationLink("扩展测试") { ExtensionTestPage() }
+                }
             }
             .navigationTitle("HJTask 示例")
         }

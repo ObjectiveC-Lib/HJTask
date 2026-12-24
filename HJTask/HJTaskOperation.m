@@ -8,13 +8,16 @@
 
 #import "HJTaskOperation.h"
 #import <os/lock.h>
+#import <stdatomic.h>
 
-#if __has_include(<UIKit/UIKit.h>) && !TARGET_OS_WATCH
+#if HJ_TASK_BACKGROUND_TASK
 #import <UIKit/UIKit.h>
-#define HJ_TASK_BACKGROUND_TASK 1
-#else
-#define HJ_TASK_BACKGROUND_TASK 0
+#import "HJTaskExpiringActivity.h"
 #endif
+
+static _Atomic uint64_t HJSubmissionCount;
+uint64_t HJTaskNextSubmissionNumber(void) { return atomic_fetch_add(&HJSubmissionCount, 1) + 1; }
+uint64_t HJTaskLastSubmissionNumber(void) { return atomic_load(&HJSubmissionCount); }
 
 NSError *HJTaskMakeError(HJTaskError code, NSString *description) {
     return [NSError errorWithDomain:HJTaskErrorDomain
@@ -28,20 +31,85 @@ static void HJTaskAsync(dispatch_queue_t queue, qos_class_t qos, dispatch_block_
 }
 
 #if HJ_TASK_BACKGROUND_TASK
-/// Returns nil in App Extension.
+/// Not in an app extension. performSelector: the library also has to compile for extensions.
 static UIApplication *HJSharedApplication(void) {
-    static BOOL isAppExtension = NO;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        Class cls = NSClassFromString(@"UIApplication");
-        if (!cls || ![cls respondsToSelector:@selector(sharedApplication)]) isAppExtension = YES;
-        if ([[[NSBundle mainBundle] bundlePath] hasSuffix:@".appex"]) isAppExtension = YES;
-    });
+    if (![UIApplication respondsToSelector:@selector(sharedApplication)]) return nil;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wundeclared-selector"
-    return isAppExtension ? nil : [UIApplication performSelector:@selector(sharedApplication)];
+    return [UIApplication performSelector:@selector(sharedApplication)];
 #pragma clang diagnostic pop
 }
+
+/// The background times of the app that run out together: UIKit calls one handler for each task, one
+/// after the other. Shared by the tasks that got their time since the last expiration.
+@interface HJTaskAppExpiration : NSObject
++ (instancetype)next;
+- (NSHashTable *)managers;
+@end
+
+@implementation HJTaskAppExpiration {
+    NSUInteger _foregroundGeneration;
+    NSHashTable *_managers;  // accessed on the main thread, holds managers weakly
+}
+
+static os_unfair_lock HJAppExpirationLock = OS_UNFAIR_LOCK_INIT;
+// All three are guarded by HJAppExpirationLock.
+static NSUInteger HJForegroundGeneration;
+static HJTaskAppExpiration *HJForegroundExpiration;
+static HJTaskAppExpiration *HJNextAppExpiration;
+
+/// The one that a background time that begins now belongs to.
++ (instancetype)next {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(appWillEnterForeground:)
+                                                   name:UIApplicationWillEnterForegroundNotification object:nil];
+    });
+    os_unfair_lock_lock(&HJAppExpirationLock);
+    HJTaskAppExpiration *next = HJNextAppExpiration;
+    os_unfair_lock_unlock(&HJAppExpirationLock);
+    if (next) return next;
+    HJTaskAppExpiration *created = [self new];
+    os_unfair_lock_lock(&HJAppExpirationLock);
+    if (!HJNextAppExpiration) {
+        created->_foregroundGeneration = HJForegroundGeneration;
+        HJNextAppExpiration = created;
+    }
+    next = HJNextAppExpiration;
+    os_unfair_lock_unlock(&HJAppExpirationLock);
+    return next;
+}
+
+- (instancetype)init {
+    if (self = [super init]) {
+        _managers = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory |
+                                                     NSPointerFunctionsObjectPointerPersonality];
+    }
+    return self;
+}
+
++ (void)appWillEnterForeground:(NSNotification *)notification {
+    HJTaskAppExpiration *expiration = [self new];
+    os_unfair_lock_lock(&HJAppExpirationLock);
+    expiration->_foregroundGeneration = ++HJForegroundGeneration;
+    HJForegroundExpiration = expiration;
+    HJNextAppExpiration = expiration;
+    os_unfair_lock_unlock(&HJAppExpirationLock);
+}
+
+/// It has begun: a task that gets its time from now on belongs to another one.
+- (NSHashTable *)managers {
+    os_unfair_lock_lock(&HJAppExpirationLock);
+    // After returning to the foreground, all surviving times and times granted
+    // before the first expiration belong to the same group.
+    HJTaskAppExpiration *expiration = _foregroundGeneration == HJForegroundGeneration
+        ? self : HJForegroundExpiration;
+    if (HJNextAppExpiration == expiration) HJNextAppExpiration = nil;
+    os_unfair_lock_unlock(&HJAppExpirationLock);
+    return expiration->_managers;
+}
+
+@end
 #endif
 
 @implementation HJTaskOperation {
@@ -54,13 +122,16 @@ static UIApplication *HJSharedApplication(void) {
     BOOL _cancellationRequested;
     BOOL _completionQueued;
     BOOL _completed;
-    BOOL _backgroundExpired;  // the background time ran out, maybe before _backgroundTaskID is set
+    BOOL _backgroundExpired;  // the background time ran out, maybe before the ID or activity is set
     BOOL _taskStarted;  // startTask called; only used on _taskQueue
     // shouldStartTask is asked or has said NO: a new -start goes on. Meanwhile isExecuting stays YES,
     // which does not matter: the operation is in no NSOperationQueue.
     BOOL _askingToStart;
 #if HJ_TASK_BACKGROUND_TASK
-    UIBackgroundTaskIdentifier _backgroundTaskID;
+    // One of the two, for a task with taskAllowBackground.
+    UIBackgroundTaskIdentifier _backgroundTaskID;    // in an app
+    HJTaskExpiringActivity *_backgroundActivity;     // in an app extension
+    HJTaskAppExpiration *_appExpiration;             // in an app: set once the time has been given
 #endif
     
     id<HJTaskProtocol> _task;  // nil once completed
@@ -100,6 +171,7 @@ static UIApplication *HJSharedApplication(void) {
 - (void)dealloc {
 #if HJ_TASK_BACKGROUND_TASK
     // Normally ended already, see -endBackgroundTask.
+    [_backgroundActivity end];
     if (_backgroundTaskID != UIBackgroundTaskInvalid) {
         [HJSharedApplication() endBackgroundTask:_backgroundTaskID];
     }
@@ -113,6 +185,13 @@ static UIApplication *HJSharedApplication(void) {
     BOOL result = task && _task == task;
     os_unfair_lock_unlock(&_lock);
     return result;
+}
+
+- (BOOL)allowsBackground {
+    os_unfair_lock_lock(&_lock);
+    id<HJTaskProtocol> task = _task;
+    os_unfair_lock_unlock(&_lock);
+    return [task respondsToSelector:@selector(taskAllowBackground)] && task.taskAllowBackground;
 }
 
 - (BOOL)isExecuting {
@@ -259,7 +338,7 @@ static UIApplication *HJSharedApplication(void) {
 /// Runs on _taskQueue.
 - (void)startConfirmedTask {
     if (self.shouldNotStartTask) return;
-    [self beginBackgroundTaskIfNeeded:_task];
+    [self beginBackgroundTaskIfNeeded];
     // Cancelled or expired in the meantime.
     if (self.shouldNotStartTask) return;
     _taskStarted = YES;
@@ -316,7 +395,7 @@ static UIApplication *HJSharedApplication(void) {
           finishOperation:(BOOL)finishOperation {
     // Released when this method returns, after the unlock: these can be the last references to the
     // task and other objects of the caller, whose dealloc can call back into the operation.
-    NS_VALID_UNTIL_END_OF_SCOPE HJTaskProgressHandler progress = nil;
+    NS_VALID_UNTIL_END_OF_SCOPE __unused HJTaskProgressHandler progress = nil;  // only kept, never read
     NS_VALID_UNTIL_END_OF_SCOPE id<HJTaskProtocol> task = nil;
     os_unfair_lock_lock(&_lock);
     if (_completed || (stage == HJTaskStageFinished && _cancellationRequested)) {
@@ -350,19 +429,40 @@ static UIApplication *HJSharedApplication(void) {
 
 #pragma mark - Background task
 
-- (void)beginBackgroundTaskIfNeeded:(id<HJTaskProtocol>)task {
+- (void)beginBackgroundTaskIfNeeded {
 #if HJ_TASK_BACKGROUND_TASK
-    if (![task respondsToSelector:@selector(taskAllowBackground)] || !task.taskAllowBackground) return;
+    if (!self.allowsBackground) return;
+    __weak typeof(self) weakSelf = self;
+    if (HJTaskExpiringActivity.isAppExtension) {
+        HJTaskExpiringActivity *activity = [HJTaskExpiringActivity beginWithExpirationHandler:^dispatch_block_t(NSHashTable *managers, uint64_t lastSubmission) {
+            return [weakSelf prepareExpirationWithManagers:managers lastSubmission:lastSubmission inExtension:YES];
+        }];
+        os_unfair_lock_lock(&_lock);
+        BOOL ended = _backgroundExpired || _cancellationRequested;
+        if (!ended) _backgroundActivity = activity;
+        os_unfair_lock_unlock(&_lock);
+        if (ended) [activity end];
+        return;
+    }
+
     UIApplication *app = HJSharedApplication();
     if (!app) return;
     
-    __weak typeof(self) weakSelf = self;
     UIBackgroundTaskIdentifier taskID = [app beginBackgroundTaskWithExpirationHandler:^{
-        [weakSelf backgroundTaskExpired];
+        // Outside the background the process is not about to be suspended: nothing has to wait.
+        BOOL inBackground = HJSharedApplication().applicationState == UIApplicationStateBackground;
+        dispatch_block_t deliver = [weakSelf prepareExpirationWithManagers:inBackground ? [weakSelf appExpiration].managers : nil
+                                                            lastSubmission:HJTaskLastSubmissionNumber()
+                                                               inExtension:NO];
+        if (deliver) deliver();
     }];
     if (taskID == UIBackgroundTaskInvalid) return;  // no background time: the task runs without it
 
+    // Asked for now, not before the time was: an expiration handled in between was not of this time,
+    // and has scanned the manager already.
+    HJTaskAppExpiration *expiration = [HJTaskAppExpiration next];
     os_unfair_lock_lock(&_lock);
+    _appExpiration = expiration;
     BOOL expired = _backgroundExpired;
     BOOL cancelled = _cancellationRequested;
     if (!expired) _backgroundTaskID = taskID;
@@ -377,19 +477,40 @@ static UIApplication *HJSharedApplication(void) {
 }
 
 #if HJ_TASK_BACKGROUND_TASK
-/// Called by UIKit on the main thread.
-- (void)backgroundTaskExpired {
+/// The expiration that the time of this task belongs to. The time can be up before it is set.
+- (HJTaskAppExpiration *)appExpiration {
+    os_unfair_lock_lock(&_lock);
+    HJTaskAppExpiration *expiration = _appExpiration;
+    os_unfair_lock_unlock(&_lock);
+    return expiration ?: [HJTaskAppExpiration next];
+}
+
+/// Called by UIKit on the main thread, or by HJTaskExpiringActivity on any thread.
+/// managers: nil if the tasks waiting for a slot are not affected.
+- (dispatch_block_t)prepareExpirationWithManagers:(NSHashTable *)managers lastSubmission:(uint64_t)lastSubmission inExtension:(BOOL)inExtension {
     os_unfair_lock_lock(&_lock);
     _backgroundExpired = YES;
+    BOOL claimed = !_completed && !_cancellationRequested;
+    if (claimed) _cancellationRequested = YES;
     os_unfair_lock_unlock(&_lock);
-    [self cancel];
-    // The expiration handler has to end the background task before it returns.
-    [self endBackgroundTask];
+    dispatch_block_t classify = nil;
+    if (managers && _prepareBackgroundExpiration) classify = _prepareBackgroundExpiration(managers, lastSubmission, inExtension);
+    return ^{
+        if (classify) classify();
+        if (claimed) [self deliverCancellation];
+        [self endBackgroundTask];
+    };
 }
 #endif
 
 - (void)endBackgroundTask {
 #if HJ_TASK_BACKGROUND_TASK
+    os_unfair_lock_lock(&_lock);
+    HJTaskExpiringActivity *activity = _backgroundActivity;
+    _backgroundActivity = nil;
+    os_unfair_lock_unlock(&_lock);
+    [activity end];
+
     if (!NSThread.isMainThread) {
         os_unfair_lock_lock(&_lock);
         BOOL needed = _backgroundTaskID != UIBackgroundTaskInvalid;
